@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.1](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.40.0...pi-claude-v0.40.1) (2026-11-30)
+
+
+### Code Refactoring
+
+* extensions/blocchi.ts diventa extensions/blocks.ts ([8e63413](https://github.com/FedericoPartesano/pi-claude/commit/8e6341396180b0b6961dca5e8898a72a70a4d483))
+
 ## [0.40.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.39.0...pi-claude-v0.40.0) (2026-11-30)
 
 
