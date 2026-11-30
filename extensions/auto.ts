@@ -102,11 +102,11 @@ export default function (pi: ExtensionAPI) {
 		name: "auto",
 		label: "Auto",
 		description:
-			"Read and steer the running /auto run (the user's autonomous goal). action: status (phase, requirements, last tools) · nota {text: reaches the next step's prompt} · pausa · riprendi · stop. " +
+			"Read and steer the running /auto run (the user's autonomous goal). action: status (phase, requirements, last tools) · note {text: reaches the next step's prompt} · pause · continue · stop. " +
 			"Use only when the user asks about or wants to steer the run; never start or stop it on your own.",
 		parameters: {
 			type: "object",
-			properties: { action: { type: "string", enum: ["status", "nota", "pausa", "riprendi", "stop"] }, text: { type: "string" } },
+			properties: { action: { type: "string", enum: ["status", "note", "pause", "continue", "stop"] }, text: { type: "string" } },
 			required: ["action"],
 		} as never,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -163,8 +163,8 @@ export default function (pi: ExtensionAPI) {
 		} catch {}
 	}
 
-	const GUIDE_WORDS = new Set(["stop", "pausa", "riprendi", "nota"]);
-	/** One entry point for the command and the tool: status, stop, pausa, riprendi, nota. Returns the reply text. */
+	const GUIDE_WORDS = new Set(["stop", "pause", "continue", "note"]);
+	/** One entry point for the command and the tool: status, stop, pause, continue, note. Returns the reply text. */
 	function act(word: string, arg: string, ctx: ExtensionCommandContext): { text: string; warn?: boolean } {
 		const run = current;
 		if (!run) return { text: "auto: nessun lavoro in corso. Uso: /auto <goal> · /auto resume [slug]" };
@@ -175,18 +175,19 @@ export default function (pi: ExtensionAPI) {
 			run.wake?.();
 			return { text: `auto ${s.slug}: fermo il passo in corso…` };
 		}
-		if (word === "pausa" || word === "riprendi") {
-			const pause = word === "pausa";
+		if (word === "pause" || word === "continue") {
+			const pause = word === "pause";
 			s.paused = pause;
 			saveState(run.file, s);
-			guide(run, { t: "cmd", at: Date.now(), cmd: word, applied: !pause });
+			// The diary keeps its stored command names (pausa/riprendi/nota): the cockpit and old runs read them.
+			guide(run, { t: "cmd", at: Date.now(), cmd: pause ? "pausa" : "riprendi", applied: !pause });
 			panel(ctx, s);
 			if (!pause) run.wake?.();
-			return { text: pause ? `auto ${s.slug}: in pausa al prossimo confine di passo (riprendi con riprendi).` : `auto ${s.slug}: riprendo.` };
+			return { text: pause ? `auto ${s.slug}: in pausa al prossimo confine di passo (riprendi con /auto continue).` : `auto ${s.slug}: riprendo.` };
 		}
-		if (word === "nota") {
+		if (word === "note") {
 			const text = arg.trim().slice(0, 500);
-			if (!text) return { text: "auto: uso /auto nota <testo>", warn: true };
+			if (!text) return { text: "auto: uso /auto note <testo>", warn: true };
 			(s.notes ??= []).push(text);
 			saveState(run.file, s);
 			guide(run, { t: "cmd", at: Date.now(), cmd: "nota", text, applied: false });
@@ -322,7 +323,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.registerCommand("auto", {
-		description: "Porta a termine un goal in autonomia su un branch auto/<slug> in un worktree (/auto <goal> | resume | stop | status | pausa | riprendi | nota <testo>)",
+		description: "Porta a termine un goal in autonomia su un branch auto/<slug> in un worktree (/auto <goal> | resume | stop | status | pause | continue | note <testo>)",
 		handler: async (args, ctx) => {
 			const text = args.trim();
 			const [word, ...rest] = text.split(/\s+/);

@@ -86,7 +86,7 @@ export async function startChrome(options: { profile?: string; headless?: boolea
 	const terminal = await findTerminalBrowser();
 	if (terminal) return { endpoint: terminal.endpoint, attached: true, targetId: terminal.targetId };
 	// Nothing open: Pi runs terminal-browser's Electron itself, without a window. Default where Chrome cannot navigate (WSL2);
-	// PI_BROWSER_BACKEND=terminal forces it, =chrome never. The user sees the page in Pi's browser column (/browser vista).
+	// PI_BROWSER_BACKEND=terminal forces it, =chrome never. The user sees the page in Pi's browser column (/browser view).
 	const backend = process.env.PI_BROWSER_BACKEND;
 	if (backend !== "chrome" && (backend === "terminal" || isWsl())) {
 		const electron = await electronBinary();
@@ -95,7 +95,7 @@ export async function startChrome(options: { profile?: string; headless?: boolea
 			return { endpoint: started.endpoint, process: started.process, attached: false };
 		}
 	}
-	if (backend === "terminal") throw new Error("Terminal-browser non installato: /browser installa.");
+	if (backend === "terminal") throw new Error("Terminal-browser non installato: /browser install.");
 	const binary = findChrome();
 	if (!binary) throw new Error("Chrome non trovato: installalo, oppure indica il percorso con PI_BROWSER_CHROME.");
 	const profile = options.profile ?? process.env.PI_BROWSER_PROFILE ?? DEFAULT_PROFILE;

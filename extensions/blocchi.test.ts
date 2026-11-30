@@ -97,21 +97,21 @@ test("server: page, state and block behind a token, nothing without it, live upd
 	assert.match(text, /change/);
 });
 
-test("/blocchi starts one server for the session and closes it on shutdown", async () => {
+test("/blocks starts one server for the session and closes it on shutdown", async () => {
 	const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
 	const commands: Record<string, { handler: (args: string, ctx: unknown) => Promise<void> }> = {};
 	process.env.PI_BLOCCHI_NO_OPEN = "1";
 	blocchi({ on: (name: string, handler: never) => void (handlers[name] = handler), registerCommand: (name: string, spec: never) => void (commands[name] = spec) } as never);
 	const notes: string[] = [];
 	const ctx = { sessionManager: { getSessionFile: () => undefined }, ui: { notify: (text: string) => notes.push(text) } };
-	await commands.blocchi.handler("", ctx);
+	await commands.blocks.handler("", ctx);
 	assert.match(notes[0], /Sessione non salvata/);
 	const dir = mkdtempSync(join(tmpdir(), "blocchi-"));
 	const file = join(dir, "s.jsonl");
 	writeFileSync(file, "");
 	const ctx2 = { sessionManager: { getSessionFile: () => file }, ui: { notify: (text: string) => notes.push(text) } };
-	await commands.blocchi.handler("", ctx2);
-	await commands.blocchi.handler("", ctx2);
+	await commands.blocks.handler("", ctx2);
+	await commands.blocks.handler("", ctx2);
 	const urls = notes.slice(1).map((n) => n.match(/http:\S+/)?.[0]);
 	assert.equal(urls.length, 2);
 	assert.equal(urls[0], urls[1]);

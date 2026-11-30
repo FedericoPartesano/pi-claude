@@ -127,7 +127,7 @@ passo, `s` stop, `c` chat, `q` chiude. La chat nel cockpit parla con il modello 
 ```
 /auto aggiungi l'export CSV alla pagina ordini
 /auto status · /auto stop · /auto resume [slug]
-/auto pausa · /auto riprendi · /auto nota <testo>
+/auto pause · /auto continue · /auto note <testo>
 ```
 
 ### Auto con pi-team e con Paperclip
@@ -165,11 +165,11 @@ Screenshot (`shot`) ed errori di console e rete (`logs`) solo su richiesta.
   saltarla; `*` per tutti). Le pagine locali `file:` no.
 - Il tuo Chrome al posto di quello di Pi: avvialo con `--remote-debugging-port=9222` e imposta
   `PI_BROWSER_CDP=http://127.0.0.1:9222`. Altre variabili: `PI_BROWSER_CHROME` (percorso), `PI_BROWSER_HEADLESS=1`,
-  `PI_BROWSER=0` (spento). `/browser chiudi` chiude la finestra.
+  `PI_BROWSER=0` (spento). `/browser close` chiude la finestra.
 - Pagina nel terminale con [terminal-browser](https://github.com/zenbu-labs/terminal-browser) (WSL, macOS, Linux; non
   Windows nativo): aprilo tu in un pannello (`terminal-browser open <url>`, serve un terminale con grafica kitty, per
   esempio noctty o Ghostty) e il tool `browser` pilota quello, sulla scheda attiva, invece di aprire Chrome.
-  `/browser installa` lo installa dopo conferma e, su WSL2, sostituisce Electron 44 con 40 (SHA256 controllato: la 44
+  `/browser install` lo installa dopo conferma e, su WSL2, sostituisce Electron 44 con 40 (SHA256 controllato: la 44
   non completa le navigazioni). `PI_BROWSER_BACKEND=chrome` non lo usa mai, `=terminal` lo pretende.
 
 ## Guardie
@@ -224,7 +224,7 @@ Dopo la prima compattazione Pi tiene piccolo il contesto vivo e l'estensione ren
 ## Compressione del contesto (billion-context)
 Il contesto lo gestisce il modello: comprime a blocchi le parti vecchie della conversazione con un riassunto e, se gli serve il dettaglio, le riapre (`decompress`). Il compact automatico di Pi resta spento. Lo fa il pacchetto [`billion-context-pi`](https://github.com/ranxianglei/billion-context), installato da `install.sh` a versione fissa (`scripts/setup.mjs`, niente aggiornamento automatico). Il profilo `scripts/acp-profile.json` finisce in `~/.pi/acp.json` solo nelle chiavi che non hai già scelto tu. Accorcia il prompt fisso: le regole dei livelli 2 e 3 entrano solo nei messaggi che le chiedono. Misure in `eval/fold/REPORT.md`.
 
-`/blocchi` apre nel browser una pagina locale che mostra in tempo reale i blocchi compressi (argomento, riassunto, dimensione, annidamento); un clic su «Decomprimi» mostra i messaggi originali di un blocco senza toccare la conversazione. La scheda «Grafo» mostra i blocchi come nodi, alla Obsidian (disegnati con [force-graph](https://github.com/vasturiano/force-graph), MIT, copia fissa in `extensions/vendor/` con la sua licenza), con tre tipi di collegamento: «assorbe» (un blocco ne ha compresso uno più vecchio), «cita messaggi di» (il riassunto nomina messaggi, `m00123`, finiti in un altro blocco) e «stesso tema» (termini rari in comune: percorsi, id, numeri). Passando sopra un blocco si accendono i suoi vicini. La ricerca accende i blocchi che contengono la parola; un clic su un blocco mostra a cosa è collegato e il suo riassunto, e permette di decomprimerlo. Funziona anche da sola: `node extensions/blocchi.ts [sessione.jsonl]` (senza argomento segue la sessione più recente). Il server ascolta solo su 127.0.0.1 con un token casuale nell'URL.
+`/blocks` apre nel browser una pagina locale che mostra in tempo reale i blocchi compressi (argomento, riassunto, dimensione, annidamento); un clic su «Decomprimi» mostra i messaggi originali di un blocco senza toccare la conversazione. La scheda «Grafo» mostra i blocchi come nodi, alla Obsidian (disegnati con [force-graph](https://github.com/vasturiano/force-graph), MIT, copia fissa in `extensions/vendor/` con la sua licenza), con tre tipi di collegamento: «assorbe» (un blocco ne ha compresso uno più vecchio), «cita messaggi di» (il riassunto nomina messaggi, `m00123`, finiti in un altro blocco) e «stesso tema» (termini rari in comune: percorsi, id, numeri). Passando sopra un blocco si accendono i suoi vicini. La ricerca accende i blocchi che contengono la parola; un clic su un blocco mostra a cosa è collegato e il suo riassunto, e permette di decomprimerlo. Funziona anche da sola: `node extensions/blocchi.ts [sessione.jsonl]` (senza argomento segue la sessione più recente). Il server ascolta solo su 127.0.0.1 con un token casuale nell'URL.
 
 Questo prodotto usa [billion-context](https://github.com/ranxianglei/billion-context) e [acp-kernel](https://github.com/ranxianglei/acp-kernel) di ranxianglei (licenza MIT con clausola di attribuzione).
 

@@ -880,7 +880,7 @@ const cockpitKey = (key, csi) => {
 	if (ui.note !== null) {
 		if (csi) return true;
 		if (key === "\x1b") ui.note = null;
-		else if (key === "\r" || key === "\n") { const t = ui.note.trim(); ui.note = null; if (t) { send({ type: "prompt", message: `/auto nota ${t}` }); toast = "nota in coda per il prossimo passo"; } }
+		else if (key === "\r" || key === "\n") { const t = ui.note.trim(); ui.note = null; if (t) { send({ type: "prompt", message: `/auto note ${t}` }); toast = "nota in coda per il prossimo passo"; } }
 		else if (key === "\x7f") ui.note = ui.note.slice(0, -1);
 		else if (key >= " ") ui.note += key;
 		return true;
@@ -897,7 +897,7 @@ const cockpitKey = (key, csi) => {
 	else if (csi) return true;
 	else if (key === "\x1b") { if (navigate(ui, groups, "esc") === "close") cockpitClose(); }
 	else if (key === "q") return cockpitClose(), true;
-	else if (key === "p" && !c.feed.state.stop) send({ type: "prompt", message: c.feed.state.paused ? "/auto riprendi" : "/auto pausa" });
+	else if (key === "p" && !c.feed.state.stop) send({ type: "prompt", message: c.feed.state.paused ? "/auto continue" : "/auto pause" });
 	else if (key === "s" && !c.feed.state.stop) send({ type: "prompt", message: "/auto stop" });
 	else if (key === ":" && !c.feed.state.stop) ui.note = "";
 	else if (key === "c") { chat.typing = ""; chat.open = true; }

@@ -1,5 +1,5 @@
 /**
- * `/browser installa`: installs terminal-browser and, on WSL2, swaps its Electron 44 for 40 (44 never finishes a
+ * `/browser install`: installs terminal-browser and, on WSL2, swaps its Electron 44 for 40 (44 never finishes a
  * navigation there). Every step asks first (confirm) and nothing runs on its own. Native Windows: not supported.
  */
 import { execFile } from "node:child_process";

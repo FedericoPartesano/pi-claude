@@ -168,9 +168,9 @@ test("gate: senza regole nel vault nessun blocco e nessun costo", async () => {
 	assert.equal(await f.handlers.get("tool_call")!({ toolName: "edit", input: { path: "src/a.ts" } }, f.ctx), undefined);
 });
 
-test("/vault regole: le sezioni confermate entrano nel gate, le rifiutate no", async () => {
+test("/vault rules: le sezioni confermate entrano nel gate, le rifiutate no", async () => {
 	const f = setup({ "note.md": "# Stile\nMai usare any. Sempre tipi espliciti.\n\n# Cache\nsqlite." });
-	await f.commands.get("vault")!("regole", f.ctx);
+	await f.commands.get("vault")!("rules", f.ctx);
 	assert.match(f.messages.at(-1)!, /1 confermate su 1 proposte/);
 	await f.handlers.get("before_agent_start")!({ systemPrompt: "" }, f.ctx);
 	const result = await f.handlers.get("tool_call")!({ toolName: "write", input: { path: "src/a.ts" } }, f.ctx) as { block?: boolean; reason?: string };

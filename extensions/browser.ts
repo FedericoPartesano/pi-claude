@@ -66,7 +66,7 @@ export default function (pi: ExtensionAPI) {
 		if (ctx.hasUI) ctx.ui.setStatus("browser", text);
 	};
 
-	// Live view: the page drawn in Pi's own screen (overlay on the right). Opt in with /browser vista; PI_BROWSER_VIEW=1 starts with it.
+	// Live view: the page drawn in Pi's own screen (overlay on the right). Opt in with /browser view; PI_BROWSER_VIEW=1 starts with it.
 	let view: { close: () => void; setTitle: (title: string) => void } | undefined;
 	const showView = async (ctx: ExtensionContext): Promise<string | undefined> => {
 		if (view) return undefined;
@@ -209,26 +209,26 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("browser", {
-		description: "pi-browser: attiva il tool browser per questa sessione · /browser chiudi · /browser vista (pagina a destra: clic, rotella e tastiera) · /browser vai <indirizzo> · /browser installa (terminal-browser)",
+		description: "pi-browser: attiva il tool browser per questa sessione · /browser close · /browser view (pagina a destra: clic, rotella e tastiera) · /browser go <indirizzo> · /browser install (terminal-browser)",
 		handler: async (args, ctx) => {
-			if (args.trim() === "chiudi" || args.trim() === "close") {
+			if (args.trim() === "close") {
 				view?.close();
 				session?.close();
 				session = undefined;
 				status(ctx, undefined);
 				return ctx.hasUI ? ctx.ui.notify("Browser chiuso.", "info") : undefined;
 			}
-			if (args.trim() === "vista" || args.trim() === "view") {
+			if (args.trim() === "view") {
 				if (view) {
 					view.close();
 					return ctx.hasUI ? ctx.ui.notify("Vista chiusa.", "info") : undefined;
 				}
 				activate();
 				const refused = await showView(ctx);
-				return ctx.hasUI ? ctx.ui.notify(refused ?? "Vista aperta a destra: chiedi di aprire una pagina. /browser vista la chiude.", refused ? "error" : "info") : undefined;
+				return ctx.hasUI ? ctx.ui.notify(refused ?? "Vista aperta a destra: chiedi di aprire una pagina. /browser view la chiude.", refused ? "error" : "info") : undefined;
 			}
-			if (/^(vai|go)\s+\S/.test(args.trim())) {
-				const url = normalizeUrl(args.trim().replace(/^(vai|go)\s+/, ""));
+			if (/^go\s+\S/.test(args.trim())) {
+				const url = normalizeUrl(args.trim().replace(/^go\s+/, ""));
 				activate();
 				const refused = await confirmSite(url, ctx);
 				if (refused) return ctx.hasUI ? ctx.ui.notify(refused, "error") : undefined;
@@ -242,7 +242,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				return;
 			}
-			if (args.trim() === "installa" || args.trim() === "install") {
+			if (args.trim() === "install") {
 				if (!ctx.hasUI) return;
 				try {
 					ctx.ui.notify(await installTerminalBrowser({ confirm: (title, message) => ctx.ui.confirm(title, message), notify: (message) => ctx.ui.notify(message, "info") }), "info");

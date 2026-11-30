@@ -1,5 +1,5 @@
 /**
- * /blocchi — a local web page that shows, live, what billion-context folded out of the session: the compress blocks
+ * /blocks — a local web page that shows, live, what billion-context folded out of the session: the compress blocks
  * (topic, summary, size, nesting) and, on click, the original messages of a block (a read-only decompress: the
  * conversation is untouched). Costs no tokens: a command, no tool, nothing in the prompt.
  *
@@ -337,7 +337,7 @@ export default function blocchi(pi: ExtensionAPI) {
 	};
 	pi.on("session_start", (_event, ctx) => showStatus(ctx));
 	pi.on("agent_end", (_event, ctx) => showStatus(ctx));
-	pi.registerCommand("blocchi", {
+	pi.registerCommand("blocks", {
 		description: "Apri nel browser i blocchi della memoria compressa, aggiornati in tempo reale (clic per decomprimere)",
 		handler: async (_args, ctx) => {
 			current = ctx;

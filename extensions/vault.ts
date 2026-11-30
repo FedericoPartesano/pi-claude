@@ -280,15 +280,15 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("vault", {
-		description: "CLAUDE.md e vault Obsidian: indicizza (con conferma), stato, cerca. /vault index | status | search <testo> | regole",
+		description: "CLAUDE.md e vault Obsidian: indicizza (con conferma), stato, cerca. /vault index | status | search <testo> | rules",
 		handler: async (args, ctx) => {
 			const [command = "", ...rest] = (args ?? "").trim().split(/\s+/).filter(Boolean);
 			if (running) return void ctx.ui.notify("Operazione del vault già in corso.", "warning");
 			running = true;
 			try {
-				let choice = command === "regole" ? "rules" : command;
+				let choice = command;
 				if (!choice) {
-					if (!ctx.hasUI) return void ctx.ui.notify("Uso: /vault index | status | search <testo> | regole", "info");
+					if (!ctx.hasUI) return void ctx.ui.notify("Uso: /vault index | status | search <testo> | rules", "info");
 					const picked = await ctx.ui.select("Vault e CLAUDE.md", ["Stato", "Indicizza o aggiorna", "Cerca…", "Regole dedotte…", "Esci"]);
 					choice = picked === "Stato" ? "status" : picked?.startsWith("Indicizza") ? "index" : picked?.startsWith("Cerca") ? "search" : picked?.startsWith("Regole") ? "rules" : "";
 				}
