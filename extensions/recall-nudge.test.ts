@@ -95,3 +95,15 @@ test("the tool_call hook rewrites only decompress", () => {
 	handlers.tool_call(other);
 	assert.deepEqual(other.input, { blockId: "b3", inline: true });
 });
+
+test("a search run inside codemode counts as a search (R1-bc-v4: 11 of 19 nudges came after one)", () => {
+	const code = (src: string) => ({ role: "assistant", content: [{ type: "toolCall", id: "t1", name: "codemode", arguments: { code: src } }] });
+	assert.equal(needsNudge([user("q"), code('const r = await tools.search_context({ query: "revisore ADR" });'), result(), say("7) non detto")]), false);
+	assert.equal(needsNudge([user("q"), code('await tools.decompress({ blockId: "b6" })'), result(), say("non detto")]), false);
+	assert.equal(needsNudge([user("q"), code("return 1 + 1"), result(), say("Non lo so")]), true);
+});
+
+test("the nudge tells the model a similar fact about another subject is not an answer", () => {
+	const out = boundary([user("q"), say("Non lo so")], foldedSession()) as { entries: { content: string }[] };
+	assert.match(out.entries[0].content, /same subject/);
+});
