@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import blocchi, { blockLinks, blockMessages, blockTree, startServer } from "./blocchi.ts";
+import blocks, { blockLinks, blockMessages, blockTree, startServer } from "./blocks.ts";
 
 const user = (id: string, text: string) => ({ type: "message", id, message: { role: "user", content: [{ type: "text", text }] } });
 const call = (id: string, callId: string, path: string) => ({ type: "message", id, message: { role: "assistant", content: [{ type: "text", text: "Leggo." }, { type: "toolCall", id: callId, name: "read", arguments: { path } }] } });
@@ -50,7 +50,7 @@ test("blockMessages: the original messages of a block, in session order, tool ca
 });
 
 test("server: page, state and block behind a token, nothing without it, live updates on change", async (t) => {
-	const dir = mkdtempSync(join(tmpdir(), "blocchi-"));
+	const dir = mkdtempSync(join(tmpdir(), "blocks-"));
 	const file = join(dir, "s.jsonl");
 	writeFileSync(file, entries.map((e) => JSON.stringify(e)).join("\n"));
 	writeFileSync(`${file}.acp.json`, JSON.stringify(state));
@@ -101,12 +101,12 @@ test("/blocks starts one server for the session and closes it on shutdown", asyn
 	const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
 	const commands: Record<string, { handler: (args: string, ctx: unknown) => Promise<void> }> = {};
 	process.env.PI_BLOCCHI_NO_OPEN = "1";
-	blocchi({ on: (name: string, handler: never) => void (handlers[name] = handler), registerCommand: (name: string, spec: never) => void (commands[name] = spec) } as never);
+	blocks({ on: (name: string, handler: never) => void (handlers[name] = handler), registerCommand: (name: string, spec: never) => void (commands[name] = spec) } as never);
 	const notes: string[] = [];
 	const ctx = { sessionManager: { getSessionFile: () => undefined }, ui: { notify: (text: string) => notes.push(text) } };
 	await commands.blocks.handler("", ctx);
 	assert.match(notes[0], /Sessione non salvata/);
-	const dir = mkdtempSync(join(tmpdir(), "blocchi-"));
+	const dir = mkdtempSync(join(tmpdir(), "blocks-"));
 	const file = join(dir, "s.jsonl");
 	writeFileSync(file, "");
 	const ctx2 = { sessionManager: { getSessionFile: () => file }, ui: { notify: (text: string) => notes.push(text) } };
@@ -123,8 +123,8 @@ test("/blocks starts one server for the session and closes it on shutdown", asyn
 test("panel status: billion-context on with its blocks, or plainly off with the fix", async () => {
 	const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<void> | void> = {};
 	let tools = [{ name: "read" }, { name: "compress" }];
-	blocchi({ on: (name: string, handler: never) => void (handlers[name] = handler), registerCommand: () => {}, getAllTools: () => tools } as never);
-	const dir = mkdtempSync(join(tmpdir(), "blocchi-"));
+	blocks({ on: (name: string, handler: never) => void (handlers[name] = handler), registerCommand: () => {}, getAllTools: () => tools } as never);
+	const dir = mkdtempSync(join(tmpdir(), "blocks-"));
 	const file = join(dir, "s.jsonl");
 	writeFileSync(file, "");
 	const status = new Map<string, string | undefined>();

@@ -3,7 +3,7 @@
  * (topic, summary, size, nesting) and, on click, the original messages of a block (a read-only decompress: the
  * conversation is untouched). Costs no tokens: a command, no tool, nothing in the prompt.
  *
- * Also runs alone: `node extensions/blocchi.ts [session.jsonl]` (no argument: follows the newest Pi session).
+ * Also runs alone: `node extensions/blocks.ts [session.jsonl]` (no argument: follows the newest Pi session).
  *
  * The server listens on 127.0.0.1 only, every request needs the random token of the URL, and the Host header must be
  * the loopback address (no DNS rebinding). Session text reaches the page as JSON and is rendered with textContent.
@@ -317,7 +317,7 @@ function acpLimit(): number {
 	}
 }
 
-export default function blocchi(pi: ExtensionAPI) {
+export default function blocks(pi: ExtensionAPI) {
 	let server: { url: string; close: () => Promise<void> } | undefined;
 	let current: ExtensionContext | undefined;
 	// Only the small .acp.json is read, at session start and after each agent run (when blocks can change).
