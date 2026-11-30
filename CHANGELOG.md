@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.40.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.39.0...pi-claude-v0.40.0) (2026-11-30)
+
+
+### Features
+
+* **goal:** opus riscrive goal e prompt con la conversazione (/goal, alt+i, --now) ([6f8d248](https://github.com/FedericoPartesano/pi-claude/commit/6f8d248fb71696e06d10245e8ad5da9a4f337d24))
+
+
+### Bug Fixes
+
+* comandi, sottocomandi e flag solo in inglese (/blocks, /auto pause|continue|note, /vault rules, /browser close) ([757431f](https://github.com/FedericoPartesano/pi-claude/commit/757431fd66d8ec531b1df0f68345957c01baff33))
+* **recall-nudge:** conta anche le ricerche dentro codemode e non accetta fatti di altri elementi ([1f8e1c9](https://github.com/FedericoPartesano/pi-claude/commit/1f8e1c99b5dd9bb838d06477114a9f1cf41aedec))
+
 ## [0.39.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.38.0...pi-claude-v0.39.0) (2026-11-24)
 
 
