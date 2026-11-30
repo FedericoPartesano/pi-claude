@@ -27,6 +27,7 @@
       "./extensions/ste.ts",
       "./extensions/loop.ts",
       "./extensions/goal.ts",
+      "./extensions/goal-rewrite.ts",
       "./extensions/auto.ts",
       "./extensions/memory.ts",
       "./extensions/voice.ts",

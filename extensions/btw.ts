@@ -44,10 +44,10 @@ export function btwModel(ctx: Pick<ExtensionContext, "model">): string {
 }
 
 /** One-shot claude -p: prompt on stdin, answer on stdout. Rejects on non-zero exit or abort. */
-export function runClaude(prompt: string, model: string, cwd: string, signal?: AbortSignal): Promise<string> {
+export function runClaude(prompt: string, model: string, cwd: string, signal?: AbortSignal, options: { system?: string; thinking?: boolean } = {}): Promise<string> {
 	return new Promise((resolve, reject) => {
-		const args = ["-p", "--model", model, "--tools", "", "--system-prompt", BTW_SYSTEM, "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"];
-		const env = { ...process.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_THINKING: "1" };
+		const args = ["-p", "--model", model, "--tools", "", "--system-prompt", options.system ?? BTW_SYSTEM, "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"];
+		const env = { ...process.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", ...(options.thinking ? {} : { CLAUDE_CODE_DISABLE_THINKING: "1" }) };
 		for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) delete (env as Record<string, string | undefined>)[name];
 		const child = spawn(process.env.PI_CLAUDE_BINARY ?? "claude", args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], signal });
 		let out = "";

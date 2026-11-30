@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { beginMetric, metricLines, settleRound, type MetricSpec, type MetricState } from "./goal-metric.ts";
+import { rewriteGoal, rewrittenCommand } from "./goal-rewrite.ts";
 import { activeIntent, INTENTS_DIR, parseIntent, pickIntent, setStatus, slugify, type Intent } from "./intent.ts";
 
 export const DEFAULT_MAX = 20;
@@ -26,7 +27,7 @@ const OUTPUT_TAIL = 4000;
 const USAGE_FILE = join(homedir(), ".pi/agent/claude-code-usage.json");
 
 export type GoalArgs =
-	| { action: "start"; text: string; checks: string[]; max: number | undefined; intentFile?: string; metric?: MetricSpec }
+	| { action: "start"; text: string; checks: string[]; max: number | undefined; intentFile?: string; metric?: MetricSpec; now?: boolean }
 	| { action: "status" }
 	| { action: "todos" }
 	| { action: "stop" }
@@ -146,14 +147,14 @@ export interface TurnInfo {
 
 export type SettleDecision = { action: "continue" } | { action: "pause"; reason: string };
 
-const USAGE = 'Uso: /goal [--check "cmd"] [--max N] [--metric "cmd" [--higher] [--target N]] <obiettivo> · /goal @intents/<file>.md · /goal · /goal stop · /goal resume';
+const USAGE = 'Uso: /goal [--now] [--check "cmd"] [--max N] [--metric "cmd" [--higher] [--target N]] <obiettivo> · /goal @intents/<file>.md · /goal · /goal stop · /goal resume';
 
 export function parseGoalArgs(args: string): GoalArgs {
 	const trimmed = args.trim();
 	if (trimmed === "todos" || trimmed === "todo") return { action: "todos" };
-	if (trimmed === "" || trimmed === "stato" || trimmed === "status") return { action: "status" };
+	if (trimmed === "" || trimmed === "status") return { action: "status" };
 	if (trimmed === "stop") return { action: "stop" };
-	if (trimmed === "resume" || trimmed === "riprendi") return { action: "resume" };
+	if (trimmed === "resume") return { action: "resume" };
 
 	const tokens = [...trimmed.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((match) => ({ value: match[1] ?? match[2] ?? match[3], quoted: match[3] === undefined }));
 	const checks: string[] = [];
@@ -163,9 +164,11 @@ export function parseGoalArgs(args: string): GoalArgs {
 	let metricCommand: string | undefined;
 	let target: number | undefined;
 	let higher = false;
+	let now = false;
 	for (let index = 0; index < tokens.length; index++) {
 		const token = tokens[index];
 		if (!token.quoted && token.value === "--higher") higher = true;
+		else if (!token.quoted && token.value === "--now") now = true;
 		else if (!token.quoted && ["--check", "--max", "--metric", "--target"].includes(token.value)) {
 			const value = tokens[++index]?.value;
 			if (value === undefined || value === "") return { action: "error", message: `${token.value} senza valore. ${USAGE}` };
@@ -187,7 +190,8 @@ export function parseGoalArgs(args: string): GoalArgs {
 		const metric: MetricSpec = { command: metricCommand, direction: higher ? "higher" : "lower", ...(target !== undefined ? { target } : {}) };
 		return intentFile ? { action: "start", intentFile, text, checks, max, metric } : { action: "start", text, checks, max, metric };
 	}
-	return intentFile ? { action: "start", intentFile, text, checks, max } : { action: "start", text, checks, max };
+	const extra = now ? { now: true } : {};
+	return intentFile ? { action: "start", intentFile, text, checks, max, ...extra } : { action: "start", text, checks, max, ...extra };
 }
 
 const INTENTION = /\b(voglio|vorrei|dovrebbe|bisogna|nuova (funzionalità|feature)|implementa(re)? (una|la|il|un) (funzionalità|feature|gestione|sistema|modulo))(?=[\s.,;:!?]|$)/i; // no trailing \b: it fails after accented letters
@@ -554,6 +558,13 @@ export default function (pi: ExtensionAPI) {
 		return { entries: [{ type: "custom_message", customType: "goal-reminder", content: reminder, display: true }], continue: true };
 	});
 
+	// After a rewrite lands in the editor, the next /goal starts as sent (edited or not); any other input forgets it.
+	let rewritePending = false;
+	pi.on("input", () => {
+		rewritePending = false;
+		return { action: "continue" as const };
+	});
+
 	pi.registerCommand("goal", {
 		description: "Lavora in autonomia fino a un obiettivo: /goal [--check \"cmd\"] [--max N] [--metric \"cmd\" --higher --target N] <obiettivo> · /goal @intents/x.md · stop · resume",
 		handler: async (args, ctx) => {
@@ -612,6 +623,23 @@ export default function (pi: ExtensionAPI) {
 				if (!intent) return tell(ctx, `Intent non trovato: ${parsed.intentFile}`, "warning");
 				const checks = parsed.checks.length > 0 ? parsed.checks : intent.checks;
 				return start(ctx, { text: parsed.text, checks, max, continuations: 0, idleContinuations: 0, intentFile: parsed.intentFile, metric }, intent);
+			}
+			// A free-text goal in the TUI is rewritten first by a stronger model with the whole conversation (goal-rewrite.ts):
+			// the targeted goal goes back into the editor, and sending it starts the goal.
+			const reviewed = rewritePending;
+			rewritePending = false;
+			if (!metric && !parsed.now && !reviewed && ctx.mode === "tui" && process.env.PI_GOAL_REWRITE !== "0") {
+				ctx.ui.setWidget("goal-rewrite", [`◌ ${process.env.PI_GOAL_REWRITE_MODEL ?? "opus"} riscrive il goal con il contesto della sessione…`]);
+				try {
+					const rewrite = await rewriteGoal(parsed.text, ctx.sessionManager.getBranch(), ctx.cwd);
+					rewritePending = true;
+					ctx.ui.setEditorText(rewrittenCommand(rewrite, { checks: parsed.checks, max: parsed.max }));
+					return tell(ctx, "Goal riscritto nell'editor: rileggilo, modificalo se serve e invialo. /goal --now <testo> parte senza revisione.");
+				} catch (error) {
+					tell(ctx, `Revisione del goal non riuscita (${error instanceof Error ? error.message : "errore"}): parte com'è.`, "warning");
+				} finally {
+					ctx.ui.setWidget("goal-rewrite", undefined);
+				}
 			}
 			// With a metric the number is the measure of done: no intent to write first.
 			const createIntentAt = !metric && shouldCreateIntent(parsed.text) ? `${INTENTS_DIR}/${new Date().toISOString().slice(0, 10)}-${slugify(parsed.text.split(/\s+/).slice(0, 6).join(" "))}.md` : undefined;
