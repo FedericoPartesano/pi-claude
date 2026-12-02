@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.40.1...pi-claude-v0.41.0) (2026-12-02)
+
+
+### Features
+
+* **blocks:** richiami dei blocchi con perché, esito e bilancio in token ([512669f](https://github.com/FedericoPartesano/pi-claude/commit/512669f4332ca239b3f27800aa69ef5a0ea8e429))
+
 ## [0.40.1](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.40.0...pi-claude-v0.40.1) (2026-11-30)
 
 
