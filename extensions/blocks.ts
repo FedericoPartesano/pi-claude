@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-type Entry = { type?: string; id?: string; message?: { role?: string; toolName?: string; toolCallId?: string; content?: unknown } };
+type Entry = { type?: string; id?: string; timestamp?: string; customType?: string; message?: { role?: string; toolName?: string; toolCallId?: string; content?: unknown; usage?: { cacheWrite?: number; cacheRead?: number; input?: number } } };
 type Block = { blockId: string; topic?: string; summary?: string; tier?: string | number; active?: boolean; compressedTokens?: number; directBlockIds?: string[]; directMessageIds?: string[]; effectiveMessageIds?: string[]; createdAt?: number };
 type State = { blocks?: Block[]; messageRefs?: { byRaw?: Record<string, string> }; tokenSnapshot?: Record<string, number> };
 export type Part = { kind: "text" | "thinking" | "tool" | "result" | "image"; text: string };
@@ -59,6 +59,9 @@ export type Link = { from: string; to: string; kind: "absorbs" | "cites" | "them
 /** Distinctive words of a summary: paths, ids and numbers, or words of 6+ letters; message refs (m00012) excluded. */
 const termsOf = (text: string) =>
 	new Set((text.toLowerCase().match(/[a-zà-ù0-9_./-]+/g) ?? []).map((w) => w.replace(/^[./-]+|[./-]+$/g, "")).filter((w) => !/^m\d{5}$/.test(w) && (w.length >= 6 || (/[./_\d]/.test(w) && w.length >= 3))));
+
+/** Tool-call boilerplate that shows up in any transcript: never evidence that a recall brought something new. */
+const BOILERPLATE = /^(command|message|messages|decompress|blockid|search_context|toolcall|arguments|content|python3|include|import|nimport|dev\/null|json\.loads?|description|query|results?|service|thinking|assistant|toolresult|timeout|string|number|object|true|false|null|undefined|stdout|stderr|output)$/;
 
 /**
  * Links between blocks for the graph view: "absorbs" (a block compressed an older one), "cites" (a summary names messages,
@@ -111,6 +114,261 @@ export function blockLinks(state: State): Link[] {
 		add(s.a, s.b, "theme", s.why);
 	}
 	return links;
+}
+
+export type Verdict = "utile" | "nessun dato nuovo" | "non letto" | "vuoto" | "errore";
+export type Recall = { at?: string; tool: "decompress" | "search_context" | "codemode"; target: string; blockId?: string; why: string; nudged: boolean; chars?: number; tokens?: number; sinceFold?: number; verdict: Verdict; note: string; fresh?: number; hits?: string[] };
+
+/** New details the model must reuse afterwards for a recall to count as useful. */
+const MIN_NEW = 2;
+const RECALL_TOOLS = new Set(["decompress", "search_context"]);
+const textOf = (message: Entry["message"]) => (Array.isArray(message?.content) ? (message.content as { type?: string; text?: string }[]).map((b) => (b?.type === "text" ? (b.text ?? "") : "")).join("\n") : typeof message?.content === "string" ? message.content : "");
+const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
+
+/**
+ * Every time the model went back to folded material (decompress, search_context, or a codemode script calling them): when,
+ * which block or query, why (its reasoning right before the call, or the user's last request), whether the recall-nudge pushed
+ * it, and a heuristic verdict on whether it helped:
+ * - "non letto": a block dumped to a file that no later step of the same run opened;
+ * - "vuoto"/"errore": nothing found / the tool failed;
+ * - "utile": the recalled text holds distinctive terms the block summary lacks and the model reused MIN_NEW (2) or more afterwards;
+ * - "nessun dato nuovo": it read it, but the summary already had what it used.
+ */
+export function blockRecalls(state: State, entries: readonly Entry[]): Recall[] {
+	const summaries = new Map((state.blocks ?? []).map((b) => [b.blockId, b.summary ?? ""]));
+	const born = new Map((state.blocks ?? []).map((b) => [b.blockId, Number(b.createdAt) || 0]));
+	const msgs = entries.filter((e) => (e.type === "message" && ROLES.has(e.message?.role ?? "")) || (e.type === "custom_message" && e.customType === "recall-nudge"));
+	const out: Recall[] = [];
+	let user = "", nudged = false;
+	for (let i = 0; i < msgs.length; i++) {
+		const e = msgs[i];
+		if (e.type === "custom_message") { nudged = true; continue; }
+		if (e.message?.role === "user") { user = textOf(e.message); nudged = false; continue; }
+		if (e.message?.role !== "assistant" || !Array.isArray(e.message.content)) continue;
+		const content = e.message.content as { type?: string; id?: string; name?: string; arguments?: Record<string, unknown>; thinking?: string; text?: string }[];
+		const reason = content.find((b) => b.type === "thinking" && b.thinking)?.thinking ?? content.find((b) => b.type === "text" && b.text)?.text ?? "";
+		for (const call of content) {
+			if (call.type !== "toolCall") continue;
+			const args = call.arguments ?? {};
+			const code = call.name === "codemode" && typeof args.code === "string" ? args.code : "";
+			if (!RECALL_TOOLS.has(call.name ?? "") && !/\b(decompress|search_context)\b/.test(code)) continue;
+			const tool = (RECALL_TOOLS.has(call.name ?? "") ? call.name : "codemode") as Recall["tool"];
+			const target = tool === "search_context" ? String(args.query ?? "") : tool === "decompress" ? String(args.blockId ?? "") : (/\b(b\d+)\b/.exec(code)?.[1] ?? clip(code.replace(/\s+/g, " "), 80));
+			const blockId = /^b\d+$/.test(target) ? target : undefined;
+			const recall: Recall = { at: e.timestamp, tool, target, blockId, why: clip((reason || user).replace(/\s+/g, " ").trim(), 300), nudged, verdict: "errore", note: "" };
+			// How long the block lived folded before the model went back to it.
+			const when = Date.parse(e.timestamp ?? ""), since = blockId ? born.get(blockId) : 0;
+			if (since && Number.isFinite(when) && when >= since) recall.sinceFold = when - since;
+			// The run goes on until the next user message.
+			let end = i + 1;
+			while (end < msgs.length && !(msgs[end].type === "message" && msgs[end].message?.role === "user")) end++;
+			const run = msgs.slice(i + 1, end).filter((m) => m.type === "message");
+			const res = run.find((m) => m.message?.role === "toolResult" && m.message.toolCallId === call.id);
+			const body = textOf(res?.message);
+			recall.chars = Number(/\((\d+) items, (\d+) chars\)/.exec(body)?.[2]) || body.length || undefined;
+			// Tokens this recall put back into the context: the result, plus the dump when a later step opened it.
+			recall.tokens = Math.ceil(body.length / 4);
+			if (!res || /^(error|errore)\b|not found|does not exist|no such/i.test(body.trim().slice(0, 200))) { recall.note = res ? clip(body.trim(), 120) : "nessuna risposta"; out.push(recall); continue; }
+			if (!body.trim() || /\bno (results|matches)\b|0 results/i.test(body)) { recall.verdict = "vuoto"; recall.note = "nessun risultato"; out.push(recall); continue; }
+			// Where the recalled text sits: the result itself, or (dump to a file) the later steps that opened the dump.
+			const dump = /acp-decompress\/([\w.-]+\.txt)/.exec(body)?.[1];
+			let recalled = body, after = run.slice(run.indexOf(res) + 1);
+			if (dump) {
+				const readers = new Set<string>();
+				let first = -1;
+				after.forEach((m, k) => {
+					if (m.message?.role !== "assistant" || !Array.isArray(m.message.content)) return;
+					for (const b of m.message.content as { type?: string; id?: string; arguments?: unknown }[]) if (b.type === "toolCall" && b.id && JSON.stringify(b.arguments ?? {}).includes(dump.split("-")[0] + "-")) { readers.add(b.id); if (first < 0) first = k; }
+				});
+				if (!readers.size) { recall.verdict = "non letto"; recall.note = "il blocco è stato scritto su file ma nessun passo l'ha aperto"; out.push(recall); continue; }
+				recalled = after.filter((m) => m.message?.role === "toolResult" && readers.has(String(m.message.toolCallId))).map((m) => textOf(m.message)).join("\n");
+				after = after.slice(first + 1);
+				recall.tokens += Math.ceil(recalled.length / 4);
+			}
+			// A search hit repeats summaries the model already saw: only terms in none of them count as new.
+			const known = termsOf(blockId ? (summaries.get(blockId) ?? "") : [...summaries.values()].join("\n"));
+			// Words the model wrote in the call itself or in its reason are not news either.
+			const own = termsOf(`${JSON.stringify(args)} ${reason} ${user}`);
+			const fresh = [...termsOf(recalled)].filter((t) => !known.has(t) && !own.has(t) && !BOILERPLATE.test(t));
+			const used = new Set(termsOf(after.map((m) => (m.message?.role === "assistant" ? JSON.stringify(m.message.content).replace(/\\[nrt]/g, " ") : "")).join("\n")));
+			const hit = fresh.filter((t) => used.has(t));
+			recall.fresh = fresh.length; recall.hits = hit.slice(0, 12);
+			if (hit.length >= MIN_NEW) { recall.verdict = "utile"; recall.note = `ha usato ${hit.length} dettagli assenti dal riassunto: ${hit.slice(0, 4).join(", ")}`; }
+			else { recall.verdict = "nessun dato nuovo"; recall.note = "il riassunto bastava, o il modello non ha usato il richiamo"; }
+			out.push(recall);
+		}
+	}
+	return out.slice(-300);
+}
+
+export type BlockStat = { blockId: string; topic: string; active: boolean; original: number; summary: number; saved: number; recalls: number; useful: number; selfStarted: number; cost: number; net: number; firstAfter?: number; status: "mai richiamato" | "ripagato" | "richiamato per niente" | "in perdita" | "riassunto con perdite" };
+
+/**
+ * Per block: what folding saved (original tokens minus summary tokens), what going back to it cost (tokens of every recall),
+ * and the balance. "riassunto con perdite": 2+ recalls brought facts the summary lacks. "in perdita": recalls cost more than
+ * the fold saved. "richiamato per niente": recalled, never useful. "mai richiamato": the summary was enough (or nobody asked).
+ */
+export function blockStats(state: State, recalls: readonly Recall[]): BlockStat[] {
+	return (state.blocks ?? []).map((b) => {
+		const mine = recalls.filter((r) => r.blockId === b.blockId);
+		const original = Number(b.compressedTokens ?? 0), summary = Math.ceil((b.summary ?? "").length / 4);
+		const cost = mine.reduce((sum, r) => sum + (r.tokens ?? 0), 0), useful = mine.filter((r) => r.verdict === "utile").length;
+		const saved = Math.max(0, original - summary), net = saved - cost;
+		const status: BlockStat["status"] = !mine.length ? "mai richiamato" : useful >= 2 ? "riassunto con perdite" : net < 0 ? "in perdita" : useful ? "ripagato" : "richiamato per niente";
+		const firsts = mine.map((r) => r.sinceFold).filter((n): n is number => n !== undefined);
+		return { blockId: b.blockId, topic: b.topic ?? "", active: Boolean(b.active), original, summary, saved, recalls: mine.length, useful, selfStarted: mine.filter((r) => !r.nudged).length, cost, net, firstAfter: firsts.length ? Math.min(...firsts) : undefined, status };
+	});
+}
+
+/** Anthropic prompt-cache prices relative to plain input: a write costs 1.25×, a read 0.1×. */
+const PRICE_WRITE = 1.25, PRICE_READ = 0.1;
+
+export type FoldCost = { blockIds: string[]; at?: string; saved: number; repay: number; turns: number; breakeven: number | null; paid: boolean; savedUnits: number; costUnits: number };
+
+/**
+ * Cache cost of folding. A fold rewrites the prompt prefix after the folded range: the first request after it writes far more
+ * cache than a normal turn. repay = that request's cache write minus the session's median write (the new content of a typical
+ * turn). Folds made by the same compress call share one request and are grouped. Break-even, in input-token units:
+ * (write−read)·repay against (saved tokens)·read per turn; `paid` says whether the turns up to the next fold (or the end) reached it.
+ * Needs usage on the assistant entries; without it the list is empty.
+ */
+export function foldCosts(state: State, entries: readonly Entry[]): FoldCost[] {
+	const reqs = entries.filter((e) => e.type === "message" && e.message?.role === "assistant" && e.message.usage).map((e) => ({ t: Date.parse(e.timestamp ?? ""), write: Number(e.message?.usage?.cacheWrite ?? 0) }));
+	if (!reqs.length) return [];
+	const sorted = reqs.map((r) => r.write).sort((a, b) => a - b);
+	const typical = sorted[Math.floor(sorted.length / 2)];
+	const groups = new Map<number, Block[]>();
+	for (const b of state.blocks ?? []) {
+		const idx = reqs.findIndex((r) => r.t >= Number(b.createdAt ?? Infinity));
+		if (idx >= 0) groups.set(idx, [...(groups.get(idx) ?? []), b]);
+	}
+	const order = [...groups.keys()].sort((a, b) => a - b);
+	return order.map((idx, n) => {
+		const bs = groups.get(idx) ?? [];
+		const saved = bs.reduce((sum, b) => sum + Math.max(0, Number(b.compressedTokens ?? 0) - Math.ceil((b.summary ?? "").length / 4)), 0);
+		const repay = Math.max(0, reqs[idx].write - typical);
+		const turns = (order[n + 1] ?? reqs.length) - idx;
+		const costUnits = (PRICE_WRITE - PRICE_READ) * repay, savedUnits = saved * PRICE_READ * turns;
+		const breakeven = saved > 0 ? costUnits / (saved * PRICE_READ) : null;
+		return { blockIds: bs.map((b) => b.blockId), at: new Date(reqs[idx].t).toISOString(), saved, repay, turns, breakeven, paid: breakeven !== null && turns >= breakeven, savedUnits, costUnits };
+	});
+}
+
+export type Section = { name: string; weight: number; score: number; finding: string; advice?: string; sure?: boolean };
+export type Report = { at: string; file?: string; score: number; grade: string; reliability: "bassa" | "media" | "alta"; metrics: Record<string, number>; sections: Section[]; blocks: BlockStat[]; advice: string[]; limits: string[]; markdown: string };
+
+const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
+const lerp = (x: number, x0: number, x1: number, y0: number, y1: number) => y0 + ((Math.max(x0, Math.min(x1, x)) - x0) / (x1 - x0)) * (y1 - y0);
+const k = (n: number) => (Math.abs(n) >= 1000 ? `${(n / 1000).toFixed(1).replace(".", ",")}k` : String(Math.round(n)));
+const span = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${(ms / 3_600_000).toFixed(1).replace(".", ",")} h`);
+/** Fewer recalls than this say nothing about the folds: the recall parts stay neutral and the report says so. */
+const MIN_RECALLS = 5;
+
+/**
+ * Live analysis of how the context was used. Five weighted parts, each its own number so a good one cannot hide a bad one:
+ * pressure (25: live tokens vs the limit), compression yield (15: original tokens per summary token), recalls (25: how many
+ * helped, see blockRecalls; neutral under MIN_RECALLS), net tokens (20: what the folds saved against what the recalls cost) and
+ * block hygiene (15: empty summaries, too many small active blocks). A high yield with useful recalls means summaries that lose
+ * facts: that is flagged per block, not averaged away. Heuristic, not a measurement of answer quality; `reliability` says how much
+ * data stands behind it, and `limits` lists what the numbers do not see.
+ */
+export function contextReport(state: State, entries: readonly Entry[], limit = 100_000, file?: string, now = new Date()): Report {
+	const blocks = state.blocks ?? [];
+	const active = blocks.filter((b) => b.active);
+	const live = liveTokens(state);
+	const pressure = limit > 0 ? live / limit : 0;
+	const original = active.reduce((sum, b) => sum + Number(b.compressedTokens ?? 0), 0);
+	const summaryTokens = active.reduce((sum, b) => sum + Math.ceil((b.summary ?? "").length / 4), 0);
+	const yieldRatio = summaryTokens ? original / summaryTokens : 0;
+	const recalls = blockRecalls(state, entries);
+	const stats = blockStats(state, recalls);
+	const count = (v: Verdict) => recalls.filter((r) => r.verdict === v).length;
+	const pct = (n: number) => `${Math.round(n * 100)}%`;
+	const sections: Section[] = [];
+
+	const p = pressure <= 0.6 ? 100 : pressure <= 0.85 ? lerp(pressure, 0.6, 0.85, 100, 50) : lerp(pressure, 0.85, 1, 50, 0);
+	sections.push({ name: "Pressione del contesto", weight: 25, score: clamp(p), sure: true, finding: `${k(live)} di ${k(limit)} token (${pct(pressure)}); il prompt di sistema e il ragionamento non sono contati.`,
+		advice: pressure > 0.6 ? (active.length ? "Il contesto è pieno: comprimi gli ultimi passi conclusi prima di proseguire." : "Il contesto cresce senza compressione: comprimi i passi conclusi.") : undefined });
+
+	let y: number, yf: string, ya: string | undefined;
+	if (!active.length) { y = pressure > 0.6 ? 0 : 100; yf = pressure > 0.6 ? "Nessun blocco attivo con il contesto già alto." : "Nessun blocco: finora non serviva."; ya = pressure > 0.6 ? "Comprimi: il contesto è alto e non c'è nulla di compresso." : undefined; }
+	else { y = clamp(lerp(yieldRatio, 1, 8, 0, 100)); yf = `${original.toLocaleString("it-IT")} token originali diventati ${summaryTokens.toLocaleString("it-IT")} (${yieldRatio.toFixed(1)}×). Una resa alta è buona solo se i richiami non trovano dati mancanti.`; ya = yieldRatio < 4 ? "I riassunti sono lunghi rispetto a ciò che sostituiscono: più densi, o comprimi intervalli più grandi." : undefined; }
+	sections.push({ name: "Resa della compressione", weight: 15, score: clamp(y), sure: true, finding: yf, advice: ya });
+
+	const enough = recalls.length >= MIN_RECALLS;
+	const selfStarted = recalls.filter((x) => !x.nudged).length;
+	let r: number, rf: string, ra: string | undefined;
+	if (!recalls.length) { r = 70; rf = active.length ? "Nessun richiamo: o i riassunti bastano, o il modello non ha mai cercato nei blocchi (non lo distinguo)." : "Nessun richiamo (nessun blocco da richiamare)."; ra = active.length ? "Se il modello ha risposto «non so» su fatti compressi, controlla che cerchi con search_context." : undefined; }
+	else {
+		const good = count("utile"), meh = count("nessun dato nuovo"), waste = count("non letto") + count("vuoto") + count("errore");
+		const raw = clamp(((good + 0.5 * meh) / recalls.length) * 100);
+		r = enough ? raw : 70;
+		rf = `${recalls.length} richiami: ${good} utili, ${meh} senza dati nuovi, ${count("non letto")} non letti, ${count("vuoto")} vuoti, ${count("errore")} in errore; ${selfStarted} partiti dal modello, ${recalls.length - selfStarted} dopo la spinta.${enough ? "" : ` Campione di ${recalls.length} su ${MIN_RECALLS} necessari: punteggio neutro (${raw} se contasse).`}`;
+		const advice: string[] = [];
+		if (count("non letto")) advice.push(`${count("non letto")} blocchi decompressi su file e mai aperti: sono costati una chiamata per niente; meglio cercare prima con search_context.`);
+		if (meh > good) advice.push("Molti richiami non aggiungono nulla al riassunto: i riassunti contengono già l'essenziale, o la richiesta era troppo larga.");
+		if (waste > recalls.length / 3) advice.push("Troppi richiami a vuoto o in errore: usa termini più precisi nella ricerca.");
+		if (enough && selfStarted < recalls.length / 2) advice.push(`Solo ${selfStarted} richiami su ${recalls.length} sono partiti dal modello: senza la spinta non cerca nei blocchi, e i fatti compressi restano persi.`);
+		ra = advice.join(" ") || undefined;
+	}
+	sections.push({ name: "Utilità dei richiami", weight: 25, score: clamp(r), sure: enough, finding: rf, advice: ra });
+
+	const saved = stats.filter((b) => b.active).reduce((sum, b) => sum + b.saved, 0);
+	const cost = recalls.reduce((sum, x) => sum + (x.tokens ?? 0), 0);
+	const lossy = stats.filter((b) => b.status === "riassunto con perdite" || b.status === "in perdita");
+	const folds = foldCosts(state, entries);
+	const unpaid = folds.filter((f) => !f.paid);
+	let n: number, nf: string, na: string | undefined;
+	if (!active.length) { n = 100; nf = "Nessun blocco attivo: niente da pareggiare."; }
+	else {
+		const ratio = saved > 0 ? cost / saved : 1;
+		nf = `Le compressioni hanno risparmiato ${k(saved)} token; i richiami ne hanno rimessi nel contesto ${k(cost)} (${pct(Math.min(ratio, 9.99))} del risparmio). Netto: ${saved - cost >= 0 ? "+" : "−"}${k(Math.abs(saved - cost))}.`;
+		if (folds.length) {
+			// Cache-aware balance in input-token units: reads of the shorter prefix saved, against the prefix rewrite and the recalled text written once.
+			const gain = folds.reduce((sum, f) => sum + f.savedUnits, 0), pay = folds.reduce((sum, f) => sum + f.costUnits, 0) + cost * PRICE_WRITE;
+			const ur = gain > 0 ? pay / gain : 1;
+			n = clamp(lerp(ur, 0.1, 1, 100, 0));
+			nf += ` In cache: ${folds.length} compressioni, riscrittura del prefisso ${k(folds.reduce((sum, f) => sum + f.repay, 0))} token; in unità di input il risparmio è ${k(gain)} contro ${k(pay)} di costo${unpaid.length ? `; ${unpaid.length} non ancora ripagate prima della compressione successiva` : ""}.`;
+			if (unpaid.length) na = `${unpaid.map((f) => f.blockIds.join("+")).join(", ")}: la compressione costa più cache di quanta ne risparmia prima della successiva; comprimi meno spesso e interi intervalli.`;
+		} else {
+			n = clamp(lerp(ratio, 0.1, 1, 100, 0));
+			nf += " Il costo in cache non è calcolabile: la sessione non ha i dati di utilizzo.";
+		}
+		if (lossy.length) na = `${lossy.map((b) => b.blockId).join(", ")}: ${lossy.length > 1 ? "riassunti che perdono" : "riassunto che perde"} fatti o richiami più cari del risparmio; riscrivi con valori, percorsi e decisioni.${na ? ` ${na}` : ""}`;
+		else if (cost > saved && !na) na = "I richiami costano più di quanto la compressione ha risparmiato: comprimi meno, o riassumi con più dettagli.";
+	}
+	sections.push({ name: "Token netti", weight: 20, score: clamp(n), sure: Boolean(active.length), finding: nf, advice: na });
+
+	const empty = active.filter((b) => (b.summary ?? "").trim().length < 80).length;
+	const small = active.filter((b) => Number(b.compressedTokens ?? 0) < 1500).length;
+	const never = stats.filter((b) => b.active && b.status === "mai richiamato").length;
+	let h = 100 - empty * 25 - Math.max(0, active.length - 8) * 6 - Math.max(0, small - 3) * 8;
+	const hf = `${active.length} blocchi attivi, ${empty} con riassunto quasi vuoto, ${small} piccoli (<1,5k token), ${never} mai richiamati.`;
+	const ha = empty ? "Riassunti troppo corti: perdono fatti, riscrivili con valori, percorsi e decisioni." : small > 3 ? "Troppi blocchi piccoli (<1,5k token): accorpali in uno più grande." : active.length > 8 ? `${active.length} blocchi attivi: accorpa i più vecchi in un blocco di livello superiore (non misurato: l'annidamento ha un costo di cache).` : undefined;
+	sections.push({ name: "Igiene dei blocchi", weight: 15, score: clamp(h), sure: true, finding: hf, advice: ha });
+
+	const score = Math.max(1, clamp(sections.reduce((sum, x) => sum + (x.score * x.weight) / 100, 0)));
+	const grade = score >= 85 ? "ottimo" : score >= 70 ? "buono" : score >= 50 ? "migliorabile" : "scarso";
+	const reliability: Report["reliability"] = recalls.length >= 15 && active.length >= 3 ? "alta" : enough ? "media" : "bassa";
+	const advice = sections.flatMap((x) => (x.advice ? [x.advice] : []));
+	const limits = [
+		"«Utile» è un'euristica sulle parole nuove riusate dal modello; non è stata validata su richiami etichettati a mano.",
+		"Pesi e soglie (60% di pressione, 8 blocchi, 1,5k token, 4× e 8× di resa) sono scelti a mano, non calibrati.",
+		"Non vede i «non so» su fatti compressi né la qualità delle risposte; un riassunto che perde fatti senza che nessuno li chieda resta invisibile.",
+		"Il costo dei richiami è stimato a 4 caratteri per token; il costo in cache delle compressioni è stimato dalla scrittura di cache della prima richiesta dopo la compressione meno la scrittura mediana, con prezzi 1,25× e 0,1×.",
+	];
+	const metrics = { liveTokens: live, limit, pressure: Math.round(pressure * 100) / 100, activeBlocks: active.length, totalBlocks: blocks.length, originalTokens: original, summaryTokens, savedTokens: saved, recallTokens: cost, recalls: recalls.length, recallsUseful: count("utile"), recallsSelfStarted: selfStarted, folds: folds.length, foldsUnpaid: unpaid.length, foldRepayTokens: folds.reduce((sum, f) => sum + f.repay, 0) };
+	const at = now.toISOString();
+	const markdown = [
+		"# Analisi dell'uso del contesto", "", `- Data: ${at}`, ...(file ? [`- Sessione: ${file}`] : []), `- **Punteggio: ${score}/100 (${grade})** · affidabilità ${reliability} (${recalls.length} richiami, ${active.length} blocchi attivi)`, "",
+		"## Parti", "", "| Parte | Peso | Punti | Esito |", "|---|---|---|---|",
+		...sections.map((x) => `| ${x.name} | ${x.weight} | ${x.score}${x.sure === false ? " (neutro)" : ""} | ${x.finding} |`), "",
+		"## Come migliorare", "", ...(advice.length ? advice.map((a) => `- ${a}`) : ["- Niente da correggere."]), "",
+		"## Blocchi", "", ...(stats.length ? ["| Blocco | Stato | Risparmio | Richiami (utili, dal modello) | Costo | Netto | Primo richiamo dopo |", "|---|---|---|---|---|---|---|", ...stats.map((b) => `| ${b.blockId} ${b.topic}${b.active ? "" : " (assorbito)"} | ${b.status} | ${k(b.saved)} | ${b.recalls} (${b.useful}, ${b.selfStarted}) | ${k(b.cost)} | ${b.net >= 0 ? "+" : "−"}${k(Math.abs(b.net))} | ${b.firstAfter === undefined ? "–" : span(b.firstAfter)} |`)] : ["Nessun blocco."]), "",
+		"## Richiami", "", ...(recalls.length ? recalls.map((c) => `- ${c.at ?? "?"} · ${c.tool} ${c.target} · ${c.verdict}${c.nudged ? " · dopo spinta" : ""}${c.tokens ? ` · ${k(c.tokens)} tok` : ""}${c.sinceFold !== undefined ? ` · ${span(c.sinceFold)} dopo la compressione` : ""}\n  - perché: ${c.why}${c.note ? `\n  - ${c.note}` : ""}`) : ["Nessuno."]), "",
+		"## Limiti di questa analisi", "", ...limits.map((l) => `- ${l}`), "",
+	].join("\n");
+	return { at, file, score, grade, reliability, metrics, sections, blocks: stats, advice, limits, markdown };
 }
 
 function parts(entry: Entry): Part[] {
@@ -210,10 +468,16 @@ export async function startServer(sessionFile: () => string | undefined, port = 
 			res.end(graphLib);
 			return;
 		}
-		if (url.pathname === "/api/state") {
-			if (!file) return json(res, 200, { file: null, blocks: [], active: 0, total: 0, compressedTokens: 0, live: 0, messages: 0 });
+		if (url.pathname === "/api/report") {
+			if (!file) return json(res, 200, null);
 			const { entries, state } = load(file);
-			return json(res, 200, { file, ...blockTree(state, entries), links: blockLinks(state) });
+			return json(res, 200, contextReport(state, entries, acpLimit(), file));
+		}
+		if (url.pathname === "/api/state") {
+			if (!file) return json(res, 200, { file: null, blocks: [], active: 0, total: 0, compressedTokens: 0, live: 0, messages: 0, links: [], recalls: [], stats: [] });
+			const { entries, state } = load(file);
+			const recalls = blockRecalls(state, entries);
+			return json(res, 200, { file, ...blockTree(state, entries), links: blockLinks(state), recalls, stats: blockStats(state, recalls) });
 		}
 		const match = /^\/api\/block\/([\w-]+)$/.exec(url.pathname);
 		if (match && file) {
@@ -443,6 +707,20 @@ body.graph #graphView { display:flex; } body.graph main { display:none; }
 .link { display:block; color:var(--text); cursor:pointer; padding:3px 0; font-size:13px; }
 .link:hover { color:var(--accent); }
 .link .kind { color:var(--dim); font-size:12px; margin-right:6px; }
+.recalls { margin:10px 0; } .recalls h3 { font-size:12px; margin:0 0 6px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+.recall { border-left:3px solid var(--line); padding:4px 0 4px 10px; margin:6px 0; font-size:13px; }
+.recall.utile { border-color:var(--green); } .recall.nessun { border-color:var(--amber); } .recall.non { border-color:var(--dim); } .recall.vuoto, .recall.errore { border-color:#ff6b6b; }
+.recall .v { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); margin-left:6px; }
+.recall.utile .v { color:var(--green); border-color:#2f6b45; } .recall.nessun .v { color:var(--amber); } .recall.vuoto .v, .recall.errore .v { color:#ff6b6b; }
+.recall .why { color:#cfd3e6; margin-top:2px; } .recall .note { color:var(--dim); font-size:12px; }
+#report { display:none; position:fixed; inset:0; z-index:5; background:rgba(5,6,12,.78); overflow:auto; padding:40px 16px; }
+#report.on { display:block; }
+#reportBox { max-width:820px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:22px 26px; }
+.score { font-size:56px; font-weight:700; line-height:1; } .score small { font-size:16px; color:var(--dim); font-weight:400; margin-left:8px; }
+.bar { height:8px; background:#11131f; border-radius:4px; overflow:hidden; margin:4px 0 2px; } .bar i { display:block; height:100%; }
+.part { margin:14px 0; } .part .t { display:flex; justify-content:space-between; font-size:13px; }
+.actions { display:flex; gap:8px; margin-top:16px; flex-wrap:wrap; } .actions button { margin:0; }
+.badge.rec { color:var(--pink); border-color:#5a2f52; }
 </style>
 </head>
 <body>
@@ -451,11 +729,14 @@ body.graph #graphView { display:flex; } body.graph main { display:none; }
   <span class="stat">attivi <b id="sActive">–</b> / <b id="sTotal">–</b></span>
   <span class="stat">compressi <b id="sTok">–</b> token</span>
   <span class="stat">messaggi vivi <b id="sLive">–</b> / <b id="sMsg">–</b></span>
+  <span class="stat">richiami <b id="sRec">–</b> (utili <b id="sUse">–</b>)</span>
   <span class="stat">aggiornato <b id="sAt">–</b></span>
   <span id="file"></span>
-  <span class="tabs"><button id="tabList" class="on">Lista</button><button id="tabGraph">Grafo</button></span>
+  <span class="tabs"><button id="tabList" class="on">Lista</button><button id="tabGraph">Grafo</button><button id="tabRecalls">Richiami</button></span>
+  <button id="btnReport" style="margin:0">Analisi</button>
   <input id="filter" placeholder="Cerca argomento o parola">
 </header>
+<div id="report"><div id="reportBox"></div></div>
 <main id="list"><div class="empty">Caricamento…</div></main>
 <div id="graphView">
   <div id="canvasBox">
@@ -500,14 +781,43 @@ async function decompress(id, slot, button) {
   catch { button.textContent = "Errore, riprova"; }
   button.disabled = false;
 }
+const VERDICT = { "utile": ["utile", "utile"], "nessun dato nuovo": ["nessun", "nessun dato nuovo"], "non letto": ["non", "non letto"], "vuoto": ["vuoto", "vuoto"], "errore": ["errore", "errore"] };
+const when = (t) => t ? new Date(t).toLocaleString([], { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "?";
+const TOOL = { decompress: "decompress", search_context: "ricerca", codemode: "codemode" };
+const span = (ms) => ms < 60000 ? Math.round(ms / 1000) + " s" : ms < 3600000 ? Math.round(ms / 60000) + " min" : (ms / 3600000).toFixed(1) + " h";
+const statOf = (id) => (state?.stats || []).find((s) => s.blockId === id);
+const signed = (n) => (n >= 0 ? "+" : "−") + fmt(Math.abs(n));
+const recallsOf = (id) => (state?.recalls || []).filter((r) => r.blockId === id);
+function recallRow(r, withTarget) {
+  const row = el("div", "recall " + VERDICT[r.verdict][0]);
+  const top = el("div"); top.append(el("span", "meta", when(r.at) + " · " + TOOL[r.tool] + (withTarget ? " " + r.target : "") + (r.tokens ? " · " + fmt(r.tokens) + " tok" : "") + (r.sinceFold !== undefined ? " · " + span(r.sinceFold) + " dopo la compressione" : "") + (r.nudged ? "" : " · iniziativa del modello") + (r.nudged ? " · dopo la spinta al recall" : "")), el("span", "v", VERDICT[r.verdict][1]));
+  row.append(top, el("div", "why", "Perché: " + (r.why || "(non indicato)")));
+  if (r.note) row.append(el("div", "note", r.note));
+  return row;
+}
+function recallsView(list, withTarget) {
+  const box = el("div", "recalls"), useful = list.filter((r) => r.verdict === "utile").length;
+  box.append(el("h3", "", "Richiami: " + list.length + " · utili " + useful + " (stima)"));
+  for (const r of list.slice().reverse()) box.append(recallRow(r, withTarget));
+  return box;
+}
+function recallBadge(id) {
+  const list = recallsOf(id); if (!list.length) return null;
+  const useful = list.filter((r) => r.verdict === "utile").length;
+  return el("span", "badge rec", "↩ " + list.length + " · utili " + useful + " · ult. " + when(list[list.length - 1].at));
+}
 function blockView(b, q) {
   const card = el("div", "block" + (b.active ? "" : " inactive"));
   const head = el("div", "head");
-  head.append(el("span", "id", b.blockId), el("span", "topic", b.topic), el("span", "badge" + (b.active ? " active" : ""), b.active ? "attivo" : "assorbito"), el("span", "meta", fmt(b.tokens) + " tok · " + b.messages + " msg · T" + b.tier));
+  head.append(el("span", "id", b.blockId), el("span", "topic", b.topic), el("span", "badge" + (b.active ? " active" : ""), b.active ? "attivo" : "assorbito"), el("span", "meta", fmt(b.tokens) + " tok · " + b.messages + " msg · T" + b.tier + (b.createdAt ? " · creato " + when(b.createdAt) : "")));
+  const rb = recallBadge(b.blockId); if (rb) head.insertBefore(rb, head.children[3]);
   card.append(head);
   if (open.has(b.blockId)) {
     const body = el("div", "body");
     body.append(el("div", "summary", b.summary || "(senza riassunto)"));
+    const st = statOf(b.blockId);
+    if (st) body.append(el("div", "meta", "Bilancio: " + st.status + " · risparmio " + fmt(st.saved) + " tok · richiami costati " + fmt(st.cost) + " tok · netto " + signed(st.net) + (st.recalls ? " · " + st.useful + " utili su " + st.recalls + ", " + st.selfStarted + " per iniziativa del modello" : "") + (st.firstAfter !== undefined ? " · primo richiamo " + span(st.firstAfter) + " dopo la compressione" : "")));
+    const mine = recallsOf(b.blockId); if (mine.length) body.append(recallsView(mine, false));
     const slot = el("div"); const button = el("button", "", "Decomprimi: mostra i messaggi originali");
     button.onclick = () => { if (loaded.has(b.blockId)) { loaded.delete(b.blockId); slot.replaceChildren(); button.textContent = "Decomprimi: mostra i messaggi originali"; } else decompress(b.blockId, slot, button); };
     if (loaded.has(b.blockId)) { slot.append(messagesView(loaded.get(b.blockId))); button.textContent = "Richiudi i messaggi"; }
@@ -519,7 +829,16 @@ function blockView(b, q) {
   return card;
 }
 const matches = (b, q) => !q || (b.blockId + " " + b.topic + " " + b.summary).toLowerCase().includes(q) || b.children.some((c) => matches(c, q));
+let recallMode = false;
+function renderRecalls() {
+  const list = document.getElementById("list"), q = document.getElementById("filter").value.trim().toLowerCase();
+  list.replaceChildren();
+  const all = (state?.recalls || []).filter((r) => !q || (r.target + " " + r.why + " " + r.note).toLowerCase().includes(q));
+  if (!all.length) { list.append(el("div", "empty", "Nessun richiamo: il modello non ha ancora decompresso né cercato nei blocchi.")); return; }
+  list.append(recallsView(all, true));
+}
 function render() {
+  if (recallMode) return renderRecalls();
   if (graphMode) return renderGraph();
   const list = document.getElementById("list"); const q = document.getElementById("filter").value.trim().toLowerCase();
   if (!state) return;
@@ -534,13 +853,50 @@ function render() {
 async function refresh() {
   try {
     state = await api("/api/state");
-    for (const [k, v] of [["sActive", state.active], ["sTotal", state.total], ["sTok", fmt(state.compressedTokens)], ["sLive", state.live], ["sMsg", state.messages], ["sAt", new Date().toLocaleTimeString()]]) document.getElementById(k).textContent = v;
+    for (const [k, v] of [["sActive", state.active], ["sTotal", state.total], ["sTok", fmt(state.compressedTokens)], ["sLive", state.live], ["sMsg", state.messages], ["sRec", state.recalls.length], ["sUse", state.recalls.filter((r) => r.verdict === "utile").length], ["sAt", new Date().toLocaleTimeString()]]) document.getElementById(k).textContent = v;
     document.getElementById("file").textContent = state.file || "";
     for (const id of [...loaded.keys()]) api("/api/block/" + id).then((r) => { loaded.set(id, r.messages); render(); }, () => loaded.delete(id));
-    render();
+    render(); refreshReport();
   } catch {}
 }
 document.getElementById("filter").oninput = render;
+
+// ---- analysis: score of the context use, live while open, downloadable ----
+let reportOpen = false, lastReport = null;
+const color = (n) => n >= 70 ? "var(--green)" : n >= 50 ? "var(--amber)" : "#ff6b6b";
+const download = (name, type, text) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+function paintReport(r) {
+  const box = document.getElementById("reportBox"); box.replaceChildren();
+  if (!r) { box.append(el("div", "meta", "Nessuna sessione da analizzare.")); }
+  else {
+    lastReport = r;
+    const top = el("div"); const sc = el("div", "score", String(r.score)); sc.style.color = color(r.score); sc.append(el("small", "", "/100 · " + r.grade + " · affidabilità " + r.reliability));
+    top.append(el("h2", "", "Analisi dell'uso del contesto"), sc, el("div", "meta", "Aggiornata " + new Date(r.at).toLocaleTimeString() + " · si aggiorna da sola"));
+    box.append(top);
+    for (const x of r.sections) {
+      const part = el("div", "part"), t = el("div", "t"); t.append(el("b", "", x.name + " (peso " + x.weight + ")"), el("span", "", x.score + "/100"));
+      const bar = el("div", "bar"), fill = document.createElement("i"); fill.style.width = x.score + "%"; fill.style.background = color(x.score); bar.append(fill);
+      if (x.sure === false) t.append(el("span", "meta", "campione piccolo: neutro"));
+      part.append(t, bar, el("div", "meta", x.finding)); if (x.advice) part.append(el("div", "note", "→ " + x.advice)); box.append(part);
+    }
+    if (r.blocks.length) {
+      box.append(el("h3", "", "Blocchi: risparmio, richiami e netto"));
+      for (const b of r.blocks.slice().sort((a, c) => a.net - c.net)) box.append(el("div", "meta", b.blockId + " " + b.topic + " · " + b.status + " · risparmio " + fmt(b.saved) + " · costo " + fmt(b.cost) + " · netto " + signed(b.net) + " · " + b.recalls + " richiami (" + b.useful + " utili)"));
+    }
+    box.append(el("h3", "", "Come migliorare"));
+    const ul = el("ul"); for (const a of r.advice.length ? r.advice : ["Niente da correggere."]) ul.append(el("li", "", a)); box.append(ul);
+    box.append(el("h3", "", "Limiti di questa analisi"));
+    const lim = el("ul"); for (const a of r.limits) lim.append(el("li", "meta", a)); box.append(lim);
+  }
+  const actions = el("div", "actions");
+  const md = el("button", "", "Scarica Markdown"), js = el("button", "", "Scarica JSON"), close = el("button", "", "Chiudi");
+  md.onclick = () => lastReport && download("analisi-contesto.md", "text/markdown", lastReport.markdown);
+  js.onclick = () => lastReport && download("analisi-contesto.json", "application/json", JSON.stringify(lastReport, null, 2));
+  close.onclick = () => { reportOpen = false; document.getElementById("report").classList.remove("on"); };
+  actions.append(md, js, close); box.append(actions);
+}
+async function refreshReport() { if (!reportOpen) return; try { paintReport(await api("/api/report")); } catch {} }
+document.getElementById("btnReport").onclick = () => { reportOpen = true; document.getElementById("report").classList.add("on"); refreshReport(); };
 
 // ---- graph view: force-graph (vendored, MIT, Vasco Asturiano); it pauses redraw when nothing moves ----
 let graphMode = false, selected = null, hovered = null, fg = null, graphKey = "", touched = false;
@@ -648,7 +1004,7 @@ function renderSide(nodes, links) {
   if (!b) { side.innerHTML = HELP; return; }
   side.replaceChildren();
   const head = el("h2"); head.append(el("span", "id", b.blockId + " "), document.createTextNode(b.topic)); side.append(head);
-  side.append(el("div", "meta", (b.active ? "attivo" : "assorbito") + " · " + fmt(b.tokens) + " token · " + b.messages + " messaggi"));
+  side.append(el("div", "meta", (b.active ? "attivo" : "assorbito") + " · " + fmt(b.tokens) + " token · " + b.messages + " messaggi" + (b.createdAt ? " · creato " + when(b.createdAt) : "")));
   const mine = links.filter((l) => l.from === b.blockId || l.to === b.blockId);
   if (mine.length) {
     const box = el("div"); box.style.margin = "10px 0";
@@ -662,6 +1018,7 @@ function renderSide(nodes, links) {
     side.append(box);
   }
   side.append(el("div", "summary", b.summary || "(senza riassunto)"));
+  const rc = recallsOf(b.blockId); if (rc.length) side.append(recallsView(rc, false));
   const slot = el("div"), button = el("button", "", loaded.has(b.blockId) ? "Richiudi i messaggi" : "Decomprimi: mostra i messaggi originali");
   if (loaded.has(b.blockId)) slot.append(messagesView(loaded.get(b.blockId)));
   button.onclick = () => { if (loaded.has(b.blockId)) { loaded.delete(b.blockId); paint(true); } else decompress(b.blockId, slot, button); };
@@ -673,13 +1030,15 @@ function select(id, center) {
   if (center && fg && n && n.x !== undefined) fg.centerAt(n.x, n.y, 400);
   paint(true);
 }
-function setMode(graph) {
-  graphMode = graph; document.body.classList.toggle("graph", graph);
-  document.getElementById("tabGraph").classList.toggle("on", graph); document.getElementById("tabList").classList.toggle("on", !graph);
+function setMode(graph, recalls) {
+  recallMode = Boolean(recalls); graphMode = graph;
+  document.getElementById("tabRecalls").classList.toggle("on", recallMode); document.body.classList.toggle("graph", graph);
+  document.getElementById("tabGraph").classList.toggle("on", graph); document.getElementById("tabList").classList.toggle("on", !graph && !recallMode);
   render();
 }
 document.getElementById("tabList").onclick = () => setMode(false);
 document.getElementById("tabGraph").onclick = () => setMode(true);
+document.getElementById("tabRecalls").onclick = () => setMode(false, true);
 function connect() {
   const es = new EventSource("/events?t=" + T); const dot = document.getElementById("dot");
   es.onopen = () => dot.classList.add("on");

@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import blocks, { blockLinks, blockMessages, blockTree, startServer } from "./blocks.ts";
+import blocks, { foldCosts, blockLinks, blockRecalls, blockStats, contextReport, blockMessages, blockTree, startServer } from "./blocks.ts";
 
 const user = (id: string, text: string) => ({ type: "message", id, message: { role: "user", content: [{ type: "text", text }] } });
 const call = (id: string, callId: string, path: string) => ({ type: "message", id, message: { role: "assistant", content: [{ type: "text", text: "Leggo." }, { type: "toolCall", id: callId, name: "read", arguments: { path } }] } });
@@ -173,4 +173,85 @@ test("blockLinks: absorbed blocks, summaries citing messages of another block, r
 	assert.ok(!links.some((l) => l.from === "b5" || l.to === "b5"));
 	// b1/b3 share config/server.yaml, but they are already linked (absorbs): no extra theme line.
 	assert.ok(!theme.some((l) => [l.from, l.to].includes("b1")));
+});
+
+test("blockRecalls: when, which block, why, nudge, and a verdict on whether the recall helped", () => {
+	const call = (id: string, at: string, reason: string, name: string, args: unknown, callId: string) => ({ type: "message", id, timestamp: at, message: { role: "assistant", content: [{ type: "thinking", thinking: reason }, { type: "toolCall", id: callId, name, arguments: args }] } });
+	const res = (id: string, callId: string, text: string) => ({ type: "message", id, message: { role: "toolResult", toolCallId: callId, toolName: "x", content: [{ type: "text", text }] } });
+	const say = (id: string, text: string) => ({ type: "message", id, message: { role: "assistant", content: [{ type: "text", text }] } });
+	const st = { blocks: [{ blockId: "b1", summary: "Config del servizio", active: true, compressedTokens: 5000, createdAt: Date.parse("2026-12-01T09:59:00Z") }, { blockId: "b2", summary: "altro", active: true, compressedTokens: 900 }] };
+	const log = [
+		user("u1", "Qual è la porta?"),
+		call("a1", "2026-12-01T10:00:00Z", "Mi serve la porta esatta", "decompress", { blockId: "b1" }, "c1"),
+		res("r1", "c1", "Block b1 (3 items, 900 chars) written to /home/x/.cache/pi/acp-decompress/b1-111.txt.\nPreview"),
+		call("a2", "2026-12-01T10:00:05Z", "Leggo il dump", "bash", { command: "grep porta /home/x/.cache/pi/acp-decompress/b1-*.txt" }, "c2"),
+		res("r2", "c2", "porta 9124 servizio nginx-edge regione eu-west-1"),
+		say("a3", "La porta è 9124 (nginx-edge, eu-west-1)."),
+		user("u2", "E il resto?"),
+		call("a4", "2026-12-01T10:05:00Z", "Controllo b2", "decompress", { blockId: "b2" }, "c3"),
+		res("r3", "c3", "Block b2 (2 items, 400 chars) written to /home/x/.cache/pi/acp-decompress/b2-222.txt.\nPreview"),
+		say("a5", "Basta il riassunto."),
+	];
+	const [a, b] = blockRecalls(st, log);
+	assert.equal(a.blockId, "b1");
+	assert.equal(a.at, "2026-12-01T10:00:00Z");
+	assert.equal(a.why, "Mi serve la porta esatta");
+	assert.equal(a.chars, 900);
+	assert.equal(a.verdict, "utile");
+	assert.equal(a.sinceFold, 60_000);
+	assert.ok((a.tokens ?? 0) > 0 && (b.tokens ?? 0) > 0);
+	assert.equal(b.sinceFold, undefined);
+	const stats = blockStats(st, [a, b]);
+	assert.equal(stats[0].status, "ripagato");
+	assert.equal(stats[0].net, stats[0].saved - (a.tokens ?? 0));
+	assert.equal(stats[1].status, "richiamato per niente");
+	assert.equal(b.blockId, "b2");
+	assert.equal(b.verdict, "non letto");
+	assert.equal(b.nudged, false);
+});
+
+test("contextReport: score 1-100 from pressure, yield, recalls and hygiene, with advice and a markdown download", () => {
+	const full = { blocks: [], tokenSnapshot: { m1: 95_000 } };
+	const bad = contextReport(full, [], 100_000);
+	assert.ok(bad.score < 60);
+	assert.equal(bad.sections[0].score < 40, true);
+	assert.match(bad.advice.join(" "), /comprimi/i);
+	const good = contextReport({ blocks: [{ blockId: "b1", summary: "x".repeat(400), active: true, compressedTokens: 9000 }], tokenSnapshot: { m1: 20_000 } }, [], 100_000);
+	assert.ok(good.score > bad.score && good.score <= 100 && good.score >= 1);
+	assert.match(good.markdown, /^# Analisi dell'uso del contesto/);
+	assert.match(good.markdown, new RegExp(`Punteggio: ${good.score}/100`));
+});
+
+test("contextReport: few recalls stay neutral and flagged, net tokens and per-block balance are reported, limits are stated", () => {
+	const rec = (blockId: string, verdict: string, tokens: number, nudged = false) => ({ blockId, verdict, tokens, nudged, tool: "decompress", target: blockId, why: "", note: "" }) as never;
+	const st = { blocks: [{ blockId: "b1", summary: "x".repeat(400), active: true, compressedTokens: 9000 }, { blockId: "b2", summary: "y".repeat(400), active: true, compressedTokens: 4000 }], tokenSnapshot: { m1: 20_000 } };
+	const stats = blockStats(st, [rec("b1", "utile", 300), rec("b1", "utile", 300), rec("b2", "utile", 9000)]);
+	assert.equal(stats[0].status, "riassunto con perdite");
+	assert.equal(stats[1].status, "in perdita");
+	assert.ok(stats[1].net < 0);
+	const r = contextReport(st, [], 100_000);
+	assert.equal(r.reliability, "bassa");
+	assert.equal(r.sections.length, 5);
+	assert.equal(r.sections.reduce((sum, x) => sum + x.weight, 0), 100);
+	assert.ok(r.sections.some((x) => x.name === "Token netti" && x.score === 100));
+	assert.ok(r.limits.length >= 3);
+	assert.match(r.markdown, /## Limiti di questa analisi/);
+	assert.match(r.markdown, /## Blocchi/);
+});
+
+test("foldCosts: prefix rewrite after a fold, grouped per compress call, paid back or not before the next fold", () => {
+	const turn = (n: number, write: number) => ({ type: "message", id: `t${n}`, timestamp: new Date(1_000_000 + n * 1000).toISOString(), message: { role: "assistant", content: [{ type: "text", text: "ok" }], usage: { cacheWrite: write } } });
+	// 12 turns writing ~500 tokens, a fold before turn 1 (rewrite 20k), another before turn 8 (rewrite 20k) with 4 turns left.
+	const writes = [500, 20_500, 500, 500, 500, 500, 500, 500, 20_500, 500, 500, 500];
+	const list = writes.map((w, i) => turn(i, w));
+	const mk = (id: string, at: number, original: number) => ({ blockId: id, summary: "x".repeat(400), tier: "1", active: true, compressedTokens: original, createdAt: 1_000_000 + at * 1000 - 500 });
+	const folds = foldCosts({ blocks: [mk("b1", 1, 30_000), mk("b2", 1, 10_000), mk("b3", 8, 3_000)] }, list);
+	assert.equal(folds.length, 2, "b1 and b2 share one request");
+	assert.deepEqual(folds[0].blockIds, ["b1", "b2"]);
+	assert.equal(folds[0].repay, 20_000);
+	assert.equal(folds[0].turns, 7);
+	assert.equal(folds[0].saved, 39_800);
+	assert.ok(folds[0].paid, "39.8k saved per turn for 7 turns beats rewriting 20k (break-even 5.8)");
+	assert.equal(folds[1].paid, false, "2.9k saved cannot repay a 20k rewrite in 4 turns");
+	assert.deepEqual(foldCosts({ blocks: [mk("b1", 1, 30_000)] }, []), [], "no usage, no estimate");
 });
