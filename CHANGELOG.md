@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.41.0...pi-claude-v0.42.0) (2026-12-10)
+
+
+### Features
+
+* **browser:** l'agente apre terminal-browser da solo nella colonna della chat nuova ([340b52f](https://github.com/FedericoPartesano/pi-claude/commit/340b52fbf6da2bdb8ad44469ddc20380cd53eaca))
+
 ## [0.41.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.40.1...pi-claude-v0.41.0) (2026-12-10)
 
 
