@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.41.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.40.1...pi-claude-v0.41.0) (2026-12-10)
+
+
+### Features
+
+* **blocks:** richiami dei blocchi con perché, esito e bilancio in token ([512669f](https://github.com/FedericoPartesano/pi-claude/commit/512669f4332ca239b3f27800aa69ef5a0ea8e429))
+* **browser:** vista live con stato, stop e take-over, e /tb (terminal-browser) nella chat nuova ([e67ceb4](https://github.com/FedericoPartesano/pi-claude/commit/e67ceb4b758a1334c421beb3ceed374878aa7e26))
+
+
+### Bug Fixes
+
+* **browser:** il test della vista live passa nel job pi-ui, dove pi-tui esiste ([0c24155](https://github.com/FedericoPartesano/pi-claude/commit/0c241557b51f6e2c768e905e8dc0f8971ad75c39))
+* **ci:** il job extensions installa pi-tui per i test della vista live ([e43ac2e](https://github.com/FedericoPartesano/pi-claude/commit/e43ac2e66fc6ab8657127fa367c7be5b20572af1))
+
 ## [0.40.1](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.40.0...pi-claude-v0.40.1) (2026-11-30)
 
 
