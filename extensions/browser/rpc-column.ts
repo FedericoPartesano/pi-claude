@@ -12,6 +12,14 @@ import { join } from "node:path";
 
 export const LIVE_STATUS_KEY = "browser-live";
 
+export const OPEN_STATUS_KEY = "browser-open";
+
+/** Extension → chat: "open terminal-browser in your column". A new value each time, so repeated requests are all delivered. */
+export function requestTerminalBrowser(ui: { setStatus(key: string, text: string | undefined): void }): void {
+	ui.setStatus(OPEN_STATUS_KEY, String(Date.now()));
+	ui.setStatus(OPEN_STATUS_KEY, undefined);
+}
+
 export type LiveInput = { type: "click"; fx: number; fy: number } | { type: "wheel"; fx: number; fy: number; deltaY: number } | { type: "key"; data: string } | { type: "stop" } | { type: "resume" } | { type: "release" };
 
 export interface RpcColumn {

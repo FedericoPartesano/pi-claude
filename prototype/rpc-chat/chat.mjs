@@ -1402,6 +1402,7 @@ const onRecord = (r) => {
 			else if (m === "setStatus" && r.statusKey === "claude-wait") { if (r.statusText && running) { sigWhat = r.statusText.replace(/\x1b\[[0-9;]*m/g, ""); sigAt = Date.now(); } } // phase from the bridge (API retry, usage limit)
 			else if (m === "setStatus" && r.statusKey === "skill" && r.statusText?.startsWith("?")) { statuses.set("skill", r.statusText); open = undefined; blocks.push({ kind: "skill", suggest: true, done: true, text: r.statusText.replace(/\x1b\[[0-9;]*m/g, "").replace(/\? /g, "") }); } // router hint (medium confidence): light line, no prompt cost
 			else if (m === "setStatus" && r.statusKey === "browser-live") browserStatus(r.statusText);
+			else if (m === "setStatus" && r.statusKey === "browser-open") { if (r.statusText) { tbOpen(); schedule(); } } // Pi asks for terminal-browser in the column
 			else if (m === "setStatus") r.statusText ? statuses.set(r.statusKey, r.statusText) : statuses.delete(r.statusKey);
 			else if (m === "setWidget") r.widgetLines?.length ? widgets.set(r.widgetKey, r.widgetLines) : widgets.delete(r.widgetKey);
 			else if (m === "setTitle") { title = r.title ?? title; out.write(`\x1b]0;${r.title}\x07`); }

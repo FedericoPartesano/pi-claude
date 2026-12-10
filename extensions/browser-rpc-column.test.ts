@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createRpcColumn, LIVE_STATUS_KEY, parseLiveCommand } from "./browser/rpc-column.ts";
+import { startChrome } from "./browser/chrome.ts";
+import { createRpcColumn, LIVE_STATUS_KEY, OPEN_STATUS_KEY, parseLiveCommand, requestTerminalBrowser } from "./browser/rpc-column.ts";
 
 const png = Buffer.from("PNGDATA").toString("base64");
 const rig = (minGapMs = 90) => {
@@ -85,4 +86,37 @@ test("input reaches the handler only while one is set", () => {
 	column.onInput(undefined);
 	column.input({ type: "stop" });
 	assert.deepEqual(seen, ["stop", "resume"]);
+});
+
+test("requestTerminalBrowser: one status with a value, then cleared", () => {
+	const seen: Array<[string, string | undefined]> = [];
+	requestTerminalBrowser({ setStatus: (k, v) => seen.push([k, v]) });
+	assert.equal(seen.length, 2);
+	assert.equal(seen[0][0], OPEN_STATUS_KEY);
+	assert.ok(seen[0][1]);
+	assert.deepEqual(seen[1], [OPEN_STATUS_KEY, undefined]);
+});
+
+test("startChrome: with none open, asks the host to open terminal-browser and attaches to it", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "tbfake-"));
+	const flag = join(dir, "opened");
+	const bin = join(dir, "terminal-browser");
+	const json = JSON.stringify({ self: null, browsers: [{ key: "9-1", cdpPort: 4321, inCurrentTab: false, tabs: [{ id: 1, active: true, targetId: "T1" }] }] });
+	writeFileSync(bin, `#!/bin/sh\nif [ -f "${flag}" ]; then echo '${json}'; else echo '{"self":null,"browsers":[]}'; fi\n`);
+	chmodSync(bin, 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${dir}:${path}`;
+	delete process.env.PI_BROWSER_BACKEND;
+	delete process.env.PI_BROWSER_CDP;
+	try {
+		let asked = 0;
+		const chrome = await startChrome({ openTerminal: () => { asked++; writeFileSync(flag, "1"); } });
+		assert.equal(asked, 1);
+		assert.deepEqual({ endpoint: chrome.endpoint, attached: chrome.attached, targetId: chrome.targetId }, { endpoint: "http://127.0.0.1:4321", attached: true, targetId: "T1" });
+		// one already open: the host is not asked
+		await startChrome({ openTerminal: () => { asked++; } });
+		assert.equal(asked, 1);
+	} finally {
+		process.env.PATH = path;
+	}
 });

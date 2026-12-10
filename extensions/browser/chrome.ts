@@ -73,7 +73,23 @@ async function readPort(profile: string, timeoutMs: number): Promise<number | un
 	return undefined;
 }
 
-export async function startChrome(options: { profile?: string; headless?: boolean; endpoint?: string } = {}): Promise<RunningChrome> {
+/** Asks the host (the rpc chat) to open terminal-browser, then waits for it to show up in `terminal-browser ls`. */
+async function openTerminalBrowser(open: () => void | Promise<void>, wait = 10_000) {
+	try {
+		await open();
+	} catch {
+		return undefined;
+	}
+	const deadline = Date.now() + wait;
+	while (Date.now() < deadline) {
+		const found = await findTerminalBrowser();
+		if (found) return found;
+		await new Promise((resolve) => setTimeout(resolve, 250));
+	}
+	return undefined;
+}
+
+export async function startChrome(options: { profile?: string; headless?: boolean; endpoint?: string; openTerminal?: () => void | Promise<void> } = {}): Promise<RunningChrome> {
 	const endpoint = options.endpoint ?? process.env.PI_BROWSER_CDP;
 	if (endpoint) {
 		const base = endpoint.replace(/\/+$/, "");
@@ -83,7 +99,8 @@ export async function startChrome(options: { profile?: string; headless?: boolea
 		return { endpoint: base, attached: true };
 	}
 	// The user's terminal-browser, if one is open: they see the page in their terminal. PI_BROWSER_BACKEND=chrome skips it.
-	const terminal = await findTerminalBrowser();
+	// None open but the host can open one in its own column (the rpc chat): Pi asks for it, so the user sees what Pi does.
+	const terminal = (await findTerminalBrowser()) ?? (options.openTerminal && process.env.PI_BROWSER_BACKEND !== "chrome" ? await openTerminalBrowser(options.openTerminal) : undefined);
 	if (terminal) return { endpoint: terminal.endpoint, attached: true, targetId: terminal.targetId };
 	// Nothing open: Pi runs terminal-browser's Electron itself, without a window. Default where Chrome cannot navigate (WSL2);
 	// PI_BROWSER_BACKEND=terminal forces it, =chrome never. The user sees the page in Pi's browser column (/browser view).

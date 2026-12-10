@@ -29,3 +29,13 @@ test("the column shows the state, places the frame and alt+x sends stop", () => 
 	run("key:alt-x", "sleep:1");
 	assert.ok(existsSync(join(dir, "log")) && readFileSync(join(dir, "log"), "utf8").includes("/browser-live stop"));
 });
+
+test("the status browser-open makes the chat start terminal-browser in its column", () => {
+	const dir = mkdtempSync(join(tmpdir(), "bopen-"));
+	const marker = join(dir, "started");
+	writeFileSync(join(dir, "terminal-browser"), `#!/bin/sh\necho "$@" > "${marker}"\nsleep 2\n`, { mode: 0o755 });
+	writeFileSync(join(dir, "s.jsonl"), JSON.stringify({ type: "extension_ui_request", id: "1", method: "setStatus", statusKey: "browser-open", statusText: "1" }) + "\n");
+	spawnSync("python3", ["-I", join(here, "pty.py"), "--fake", join(dir, "s.jsonl"), "--cols", "140", "--rows", "32", "--wait", "6", "sleep:1.5", "--"], { encoding: "utf8", env: { ...process.env, FAKEPI_IDLE: "1", PATH: `${dir}:${process.env.PATH}` } });
+	assert.ok(existsSync(marker), "terminal-browser was started");
+	assert.match(readFileSync(marker, "utf8"), /open/);
+});

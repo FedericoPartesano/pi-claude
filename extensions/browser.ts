@@ -9,7 +9,7 @@
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BrowserSession, type ActKind } from "./browser/session.ts";
-import { createRpcColumn, parseLiveCommand, type RpcColumn } from "./browser/rpc-column.ts";
+import { createRpcColumn, parseLiveCommand, requestTerminalBrowser, type RpcColumn } from "./browser/rpc-column.ts";
 import { BrowserLive, LiveRefusal, publishLive, sharedLive, type LiveStep } from "./browser/live.ts";
 import { installTerminalBrowser } from "./browser/terminal-install.ts";
 
@@ -75,6 +75,8 @@ export default function (pi: ExtensionAPI) {
 
 	// Live view: the page drawn in Pi's own screen (overlay on the right). Opt in with /browser view; PI_BROWSER_VIEW=1 starts with it.
 	let rpc: RpcColumn | undefined;
+	// The rpc chat can open terminal-browser in its own column when Pi needs a page: the user sees what Pi drives.
+	const openTerminalIn = (ctx: ExtensionContext) => (ctx.mode === "rpc" && ctx.hasUI ? () => requestTerminalBrowser(ctx.ui) : undefined);
 	let view: { close: () => void; setTitle: (title: string) => void } | undefined;
 	const showView = async (ctx: ExtensionContext): Promise<string | undefined> => {
 		if (view) return undefined;
@@ -176,7 +178,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				if (DRIVING.has(params.action)) step = browserLive.begin([params.action, params.do, params.ref].filter(Boolean).join(" "), signal);
 				const stop = step?.signal;
-				session ??= new BrowserSession({ downloadsDir: join(ctx.cwd, ".pi", "downloads") });
+				session ??= new BrowserSession({ downloadsDir: join(ctx.cwd, ".pi", "downloads"), openTerminal: openTerminalIn(ctx) });
 				switch (params.action) {
 					case "open": {
 						if (!params.url) return reply("open vuole url.");

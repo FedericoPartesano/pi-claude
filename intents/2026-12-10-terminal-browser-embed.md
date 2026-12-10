@@ -19,6 +19,8 @@ La colonna browser attuale è un PNG ≤900 px a scatti. L'utente vuole la grafi
 - [ ] RAM misurata con la pagina aperta e riportata in `eval/browser-live/REPORT.md`, anche se alta.
 - [ ] Decisione sul CDP nostro: tenuto come ripiego o tolto, con motivo.
 
+- [x] L'agente apre `/tb` da solo: se nessun terminal-browser è aperto, il tool `browser` chiede alla chat (status `browser-open`) di aprirlo nella colonna e si aggancia — prova: `node --test extensions/browser*.test.ts prototype/rpc-chat/browser-column.test.mjs prototype/rpc-chat/tb-embed.test.mjs` 56/56 (startChrome con binario finto, chat che avvia `terminal-browser open`); prova reale nel tuo `pi-full` ancora da fare.
+
 ## Utenti e sistemi impattati
 Chat nuova (`prototype/rpc-chat/`), `extensions/browser/`, `extensions/browser/live.ts`.
 

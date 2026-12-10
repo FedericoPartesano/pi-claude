@@ -57,9 +57,11 @@ export class BrowserSession {
 	private signal?: AbortSignal;
 	/** Chrome without a window: the page is shown inside Pi instead. */
 	headless: boolean | undefined;
+	openTerminal: (() => void | Promise<void>) | undefined;
 
-	constructor(options: { shotsDir?: string; downloadsDir?: string; headless?: boolean } = {}) {
+	constructor(options: { shotsDir?: string; downloadsDir?: string; headless?: boolean; openTerminal?: () => void | Promise<void> } = {}) {
 		this.headless = options.headless;
+		this.openTerminal = options.openTerminal;
 		this.shotsDir = options.shotsDir ?? join(homedir(), ".cache", "pi-browser", "shots");
 		this.downloadsDir = options.downloadsDir;
 	}
@@ -107,7 +109,7 @@ export class BrowserSession {
 
 	private async ensure(): Promise<CdpPage> {
 		if (this.page && !this.page.closed) return this.page;
-		this.chrome ??= await startChrome({ headless: this.headless });
+		this.chrome ??= await startChrome({ headless: this.headless, openTerminal: this.openTerminal });
 		const target = await pageTarget(this.chrome.endpoint, undefined, this.chrome.targetId);
 		const page = await CdpPage.connect(target.webSocketDebuggerUrl);
 		await Promise.all([page.send("Page.enable"), page.send("DOM.enable"), page.send("Accessibility.enable"), page.send("Runtime.enable"), page.send("Log.enable")]);
