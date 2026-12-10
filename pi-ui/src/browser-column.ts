@@ -19,9 +19,15 @@ export interface BrowserColumnApi {
 	setTitle(title: string): void;
 	/** What the user does on the column: clicks, wheel and keys, as positions in the frame (0..1) or raw input. */
 	onInput(handler: ((input: BrowserInput) => void) | undefined): void;
+	/** What Pi is doing with the page (BrowserLive): shown in the title line, which then works as a stop / resume button. */
+	setState(state: BrowserState | undefined, label?: string): void;
+	/** The same button from the keyboard (shortcut): stop Pi, or give it the page back. */
+	toggleStop(): void;
 }
 
-export type BrowserInput = { type: "click"; fx: number; fy: number } | { type: "wheel"; fx: number; fy: number; deltaY: number } | { type: "key"; data: string };
+export type BrowserState = "idle" | "acting" | "waiting" | "stopped";
+
+export type BrowserInput = { type: "click"; fx: number; fy: number } | { type: "wheel"; fx: number; fy: number; deltaY: number } | { type: "key"; data: string } | { type: "stop" } | { type: "resume" } | { type: "release" };
 
 /** The part of the renderer the column needs to hand the keyboard back. */
 export interface FocusHost {
@@ -36,6 +42,8 @@ export class BrowserColumn implements Component {
 	private frame?: string;
 	private image?: Image;
 	private title = "";
+	private state?: BrowserState;
+	private label = "";
 	private readonly imageId = allocateImageId();
 	private readonly redraw: () => void;
 
@@ -60,7 +68,17 @@ export class BrowserColumn implements Component {
 		return fx > 1 || fy > 1 ? undefined : { fx, fy };
 	}
 
+	/** The title line is a button once Pi reports its state: stop while Pi may act, resume when it is stopped or the user has the page. */
+	toggleStop(): void {
+		if (!this.state) return;
+		this.handler?.({ type: this.state === "idle" || this.state === "acting" ? "stop" : "resume" });
+	}
+
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.y === 0 && this.state && this.handler) {
+			if (event.type === "click" && event.button === "left") this.toggleStop();
+			return { handled: true, render: false };
+		}
 		const at = this.point(event);
 		if (!at || !this.handler) return undefined;
 		if (event.type === "wheel") {
@@ -78,6 +96,8 @@ export class BrowserColumn implements Component {
 	handleInput(data: string): void {
 		if (data === "\x1b") {
 			this.host()?.setFocus(this.previous);
+			// The page goes back to Pi (a stop stays a stop: only the button resumes it).
+			if (this.state === "waiting") this.handler?.({ type: "release" });
 			return;
 		}
 		this.handler?.({ type: "key", data });
@@ -94,9 +114,30 @@ export class BrowserColumn implements Component {
 		this.redraw();
 	}
 
+	setState(state: BrowserState | undefined, label = ""): void {
+		if (state === this.state && label === this.label) return;
+		this.state = state;
+		this.label = label;
+		this.redraw();
+	}
+
 	setTitle(title: string): void {
 		this.title = title;
 		this.redraw();
+	}
+
+	/** The state as a button, in Neon Night colours: cyan acting, yellow user's turn, red stopped, dim idle. */
+	private stateText(): string {
+		switch (this.state) {
+			case "acting":
+				return `\x1b[36m ◆ Pi agisce${this.label ? `: ${this.label.slice(0, 40)}` : ""} · clic qui per fermare\x1b[0m\x1b[2m ·\x1b[0m`;
+			case "waiting":
+				return "\x1b[33m ● Hai tu la pagina · Esc o clic qui per ridarla a Pi\x1b[0m\x1b[2m ·\x1b[0m";
+			case "stopped":
+				return "\x1b[31m ■ Fermato · clic qui per riprendere\x1b[0m\x1b[2m ·\x1b[0m";
+			default:
+				return "\x1b[2m ○ Pi è fermo · clic qui per fermarlo ·\x1b[0m";
+		}
 	}
 
 	invalidate(): void {
@@ -105,7 +146,7 @@ export class BrowserColumn implements Component {
 
 	render(width: number): string[] {
 		const note = this.focused ? " · scrivi nella pagina, Esc per tornare a Pi" : "";
-		const head = `\x1b[2m ${this.title || "browser"}${note}\x1b[0m`.slice(0, 400);
+		const head = `${this.state ? this.stateText() : ""}\x1b[2m ${this.title || "browser"}${note}\x1b[0m`.slice(0, 500);
 		if (!this.frame) return [head, "\x1b[2m (in attesa della pagina…)\x1b[0m"];
 		this.image ??= new Image(this.frame, "image/png", plain, { maxWidthCells: Math.max(10, width - 2), imageId: this.imageId });
 		const picture = this.image.render(width);

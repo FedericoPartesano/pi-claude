@@ -6,6 +6,8 @@ import { spawn, execFile } from "node:child_process";
 import { readFileSync, writeFileSync, appendFileSync, readdirSync, statSync, watch as fsWatch } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { deflateSync } from "node:zlib";
+import { openEmbed } from "./tb-embed.mjs";
 import { checkOutcome, failingTests } from "../../pi-ui/src/test-output.ts";
 import { codeBlocks, osc52, clipCommands, rowText, rowsText } from "./copy.mjs";
 import { activeRows, agentLines } from "./agents.mjs";
@@ -74,7 +76,8 @@ let commands = [{ name: "resume", description: "riprendi una sessione" }, { name
 let projectFiles = [];
 const hist = []; let hIdx = 0, draft = "";
 let popSel = 0, popDismissed = "";
-let imageProto = "?"; // "?" asking, then "kitty" | "sixel" | "none" (detected from the terminal's own replies)
+let probeSeen = ""; // first bytes the terminal answered to the probe, shown when images are refused
+let imageProto = process.env.PI_IMAGE_PROTOCOL === "kitty" ? "kitty" : "?"; // "?" asking, then "kitty" | "sixel" | "none" (detected from the terminal's own replies)
 
 const append = (kind, delta) => {
 	if (!open || open.kind !== kind) {
@@ -450,6 +453,7 @@ const blockLines = (block, width) => {
 		const head = done && !showThinking ? `◇ thought · ${words} words (ctrl+t)` : done ? `◇ thought · ${words} words` : `◇ thinking · ${words} words${all.length > 4 ? ` (+${all.length - 4} above)` : ""}`;
 		lines = [`${S.dim}${S.i}${head}${R}`, ...shown.map((l) => `${S.faint}┊ ${S.dim}${S.i}${l}${R}`)];
 	} else if (block.kind === "image") lines = imageLines(block, width);
+	else if (block.kind === "skill") lines = wrapAnsi(block.suggest ? `${S.faint}◇ skill suggerita ${S.dim}${block.text}${R}` : `${S.cyan}${S.b}◆ skill${R} ${S.text}${block.text}${R}`, width - 2, 2).slice(0, 3);
 	else lines = [toolLine(block, width)];
 	lines.push("");
 	if (done && block.kind !== "image") cache.set(block, { width, len: block.text.length, sh: showThinking, lines });
@@ -905,12 +909,109 @@ const cockpitKey = (key, csi) => {
 	return true;
 };
 
+// --- Browser column (extension browser/rpc-column.ts): state, title and frame path arrive as the status "browser-live";
+// clicks, wheel, keys and stop go back as the hidden command /browser-live. The page is a kitty image placed in the right column.
+const BID = 9001; // two image ids alternate, so the new frame is in place before the old one is deleted
+let bcol = null, bgeom = null, bplaced = "", bfocus = false;
+const bDelete = () => { if (bcol) return `\x1b_Ga=d,d=i,i=${BID},p=1,q=2\x1b\\\x1b_Ga=d,d=i,i=${BID + 1},p=1,q=2\x1b\\`; return ""; };
+const browserStatus = (text) => {
+	if (!text) { if (bcol && imageProto === "kitty") out.write(bDelete()); bcol = null; bgeom = null; bplaced = ""; bfocus = false; previous = []; out.write(`${ESC}2J`); sideVer++; return; }
+	let j;
+	try { j = JSON.parse(text); } catch { return; }
+	const prev = bcol;
+	const opening = !prev;
+	bcol = { s: j.s, l: j.l ?? "", t: j.t ?? "", n: prev?.n ?? -1, w: prev?.w ?? 0, h: prev?.h ?? 0, id: prev?.id ?? BID, b64: prev?.b64, sent: prev?.sent ?? false };
+	if (j.f && j.n !== bcol.n) {
+		try {
+			const buf = readFileSync(j.f), size = pngSize(buf);
+			if (size) { bcol.b64 = buf.toString("base64"); [bcol.w, bcol.h] = size; bcol.id = prev && prev.id === BID ? BID + 1 : BID; bcol.sent = false; bcol.n = j.n; }
+		} catch {}
+	}
+	if (opening) { previous = []; out.write(`${ESC}2J`); }
+	sideVer++;
+};
+const bSend = (cmd) => send({ type: "prompt", message: `/browser-live ${cmd}` });
+// The state line is also the stop / resume button (click or alt+x).
+const bToggle = () => { if (!bcol || tb) return; bSend(bcol.s === "waiting" || bcol.s === "stopped" ? "resume" : "stop"); };
+// terminal-browser embedded (/tb): the child renders the page, frames arrive as RGBA (shared memory), input goes straight to it.
+let tb = null, tbGeo = null;
+const tbGeometry = () => tbGeo ?? { cols: 60, rows: 20, width: 60 * cellW, height: 20 * cellH, cell: [cellW, cellH] };
+const tbClose = () => { const t = tb; tb = null; tbGeo = null; t?.close(); browserStatus(""); };
+const tbOpen = (url) => {
+	if (tb) { if (url) tb.key("l", "l", { ctrl: true }); return; }
+	bcol = null;
+	tb = openEmbed({
+		url, geometry: tbGeometry,
+		onFrame: (f) => { if (!tb) return; const prev = bcol; bcol = { s: "idle", l: "", t: prev?.t ?? "", n: f.n, w: f.w, h: f.h, id: prev?.id === BID ? BID + 1 : BID, b64: deflateSync(f.rgba, { level: 1 }).toString("base64"), z: true, sent: false }; sideVer++; schedule(); },
+		onTitle: (t) => { if (bcol) bcol.t = t.slice(0, 80); sideVer++; schedule(); },
+		onExit: (code) => { if (!tb) return; tb = null; tbGeo = null; browserStatus(""); notice(code === -1 ? "terminal-browser non trovato: installalo (vedi README di zenbu-labs/terminal-browser)." : "terminal-browser chiuso."); schedule(); },
+	});
+	bcol = { s: "idle", l: "", t: "", n: -1, w: 0, h: 0, id: BID, b64: undefined, sent: false, tb: true };
+	previous = []; out.write(`${ESC}2J`); sideVer++;
+};
+// Raw terminal input → embed messages (text, enter, backspace, tab, arrows, delete, ctrl+letter).
+const TB_KEYS = { "\r": "enter", "\x7f": "backspace", "\t": "tab", "\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x1b[H": "home", "\x1b[F": "end", "\x1b[3~": "delete" };
+const tbInput = (data) => {
+	if (TB_KEYS[data]) return tb.key(TB_KEYS[data]);
+	for (const c of data) { const n = c.charCodeAt(0); if (n >= 1 && n <= 26) tb.key(String.fromCharCode(n + 96), undefined, { ctrl: true }); else if (n >= 32) tb.key(c, c, { shift: c !== c.toLowerCase() && c === c.toUpperCase() }); }
+};
+const browserLines = (w, rows, x0) => {
+	const st = bcol, label = (st.l || "").slice(0, 30);
+	const head = st.s === "acting" ? `${S.cyan}◆ Pi agisce${label ? `: ${label}` : ""}${S.dim} · clic o alt+x per fermare${R}`
+		: st.s === "waiting" ? `${S.yel}● Hai tu la pagina${S.dim} · Esc o clic per ridarla a Pi${R}`
+		: st.s === "stopped" ? `${S.err}■ Fermato${S.dim} · clic o alt+x per riprendere${R}`
+		: `${S.dim}○ Pi è fermo · clic o alt+x per fermarlo${R}`;
+	const lines = [head, `${S.dim}${bfocus ? "scrivi nella pagina, Esc per tornare a Pi" : st.t || "browser"}${R}`];
+	bgeom = null;
+	if (tb) { const g = { cols: w, rows: Math.max(1, rows - 2), width: w * cellW, height: Math.max(1, rows - 2) * cellH, cell: [cellW, cellH] }; if (!tbGeo || tbGeo.cols !== g.cols || tbGeo.rows !== g.rows || tbGeo.cell[0] !== cellW || tbGeo.cell[1] !== cellH) { tbGeo = g; tb.resize(); } lines[0] = `${S.dim}○ terminal-browser · /tb close per chiuderlo${R}`; }
+	if (!st.b64) return [...lines, `${S.dim}(in attesa della pagina…)${R}`];
+	if (imageProto !== "kitty") return [...lines, `${S.dim}il terminale non mostra immagini kitty${probeSeen ? ` (risposte: ${JSON.stringify(probeSeen.slice(0, 60))})` : " (nessuna risposta alla query)"}${R}`];
+	const availR = Math.max(1, rows - 2), scale = Math.min((w * cellW) / st.w, (availR * cellH) / st.h);
+	const cols = Math.max(1, Math.min(w, Math.floor((st.w * scale) / cellW))), r = Math.max(1, Math.min(availR, Math.ceil((st.h * scale) / cellH)));
+	bgeom = { x0, y0: 3, cols, rows: r };
+	return [...lines, ...Array(r).fill("")];
+};
+// Escape sequences that put the current frame in place (nothing when frame and geometry are unchanged).
+const placeBrowser = () => {
+	if (!bgeom || !bcol?.b64 || imageProto !== "kitty") { const gone = bplaced ? bDelete() : ""; bplaced = ""; return gone; }
+	const g = bgeom, key = `${bcol.id}:${bcol.n}:${g.x0},${g.y0},${g.cols},${g.rows}`;
+	if (key === bplaced) return "";
+	const oldId = bplaced ? Number(bplaced.split(":")[0]) : 0;
+	let post = "";
+	if (!bcol.sent) {
+		for (let o = 0; o < bcol.b64.length; o += 4096) post += `\x1b_G${o === 0 ? `${bcol.z ? `a=t,f=32,s=${bcol.w},v=${bcol.h},o=z` : "a=t,f=100"},i=${bcol.id},t=d,q=2,` : ""}m=${o + 4096 < bcol.b64.length ? 1 : 0};${bcol.b64.slice(o, o + 4096)}\x1b\\`;
+		bcol.sent = true;
+	}
+	post += `${ESC}${g.y0};${g.x0}H\x1b_Ga=p,i=${bcol.id},p=1,c=${g.cols},r=${g.rows},C=1,q=2\x1b\\`;
+	if (oldId && oldId !== bcol.id) post += `\x1b_Ga=d,d=i,i=${oldId},p=1,q=2\x1b\\`;
+	bplaced = key;
+	return post;
+};
+// Mouse on the column: the state line toggles stop / resume; the picture takes clicks (and the keyboard) and the wheel.
+const browserMouse = (code, x, y, up) => {
+	if (!bcol || !bgeom || cockpit || dialog || booting) return false;
+	const g = bgeom;
+	if (x < g.x0) return false;
+	if (y === 1) { if (code === 0 && !up) bToggle(); return true; }
+	if (y < g.y0 || y >= g.y0 + g.rows || x >= g.x0 + g.cols) return false;
+	if (tb) {
+		const px = Math.floor((x - g.x0 + 0.5) * cellW), py = Math.floor((y - g.y0 + 0.5) * cellH);
+		if (code === 64 || code === 65) tb.mouse(code === 64 ? "scrollup" : "scrolldown", "none", px, py);
+		else if (code === 0 || code === 32) { if (code === 0) { bfocus = true; sideVer++; } tb.mouse(code === 32 ? "move" : up ? "up" : "down", code === 32 ? "none" : "left", px, py); }
+		return code === 0 || code === 32 || code === 64 || code === 65;
+	}
+	if (code === 64 || code === 65) { bSend(`wheel ${((x - g.x0 + 0.5) / g.cols).toFixed(4)} ${((y - g.y0 + 0.5) / g.rows).toFixed(4)} ${code === 64 ? -120 : 120}`); return true; }
+	if (code === 0 && !up) { bfocus = true; sideVer++; bSend(`click ${((x - g.x0 + 0.5) / g.cols).toFixed(4)} ${((y - g.y0 + 0.5) / g.rows).toFixed(4)}`); }
+	return code === 0 || code === 32;
+};
+
 const frame = () => {
 	if (booting) return bootFrame();
 	if (cockpit) return cockpitFrame();
 	frames++;
 	const W = out.columns || 80, H = out.rows || 24;
-	const side = panelOff ? 0 : W >= 140 ? 36 : W >= 120 ? 34 : W >= 100 ? 28 : 0; // narrower on medium terminals, hidden below 100 columns
+	// The browser column takes the panel's place and is wider (the page needs room); the panel is back when it closes.
+	const side = bcol && W >= 100 ? Math.min(Math.floor(W / 2), W - 50) : panelOff ? 0 : W >= 140 ? 36 : W >= 120 ? 34 : W >= 100 ? 28 : 0; // narrower on medium terminals, hidden below 100 columns
 	const leftW = side ? W - side - 3 : W;
 
 	// Bottom pieces first: their height decides the chat height.
@@ -1100,10 +1201,11 @@ const frame = () => {
 	let next;
 	if (side) {
 		if ((agentCalls.size || procs.some((p) => p.state === "up")) && Math.floor(Date.now() / 1000) !== agentSec) { agentSec = Math.floor(Date.now() / 1000); sideVer++; } // elapsed times tick only while agents are shown
-		if (sideVer !== sideSeen || sideW !== side) { sideCache = sideLines(side - 1).map((l) => cut(l, side - 1)); sideSeen = sideVer; sideW = side; }
+		if (bcol) { sideCache = browserLines(side - 1, view.length + extra.length, leftW + 4).map((l) => cut(l, side - 1)); sideSeen = -1; }
+		else if (sideVer !== sideSeen || sideW !== side) { sideCache = sideLines(side - 1).map((l) => cut(l, side - 1)); sideSeen = sideVer; sideW = side; }
 		// Only the chat rows get the panel; the status, separator and prompt rows keep the full width.
 		next = left.map((l, i) => (i < view.length + extra.length ? `${pad(l, leftW)}${S.faint} │ ${R}${sideCache[i] ?? ""}` : l));
-	} else next = left;
+	} else { next = left; bgeom = null; }
 	if (card) {
 		// Toast card on the top center, composited into the rows before the diff: only these rows are rewritten, when it shows or hides.
 		const kind = SEV[sevOf(toastText)]; // {c, i}
@@ -1119,7 +1221,7 @@ const frame = () => {
 	let buf = "";
 	for (let i = 0; i < next.length; i++) if (previous[i] !== next[i]) buf += `${ESC}${i + 1};1H${next[i].replace(MARK, "")}${ESC}K`;
 	for (let i = next.length; i < previous.length; i++) buf += `${ESC}${i + 1};1H${ESC}K`;
-	buf += placeImages(next, previous);
+	buf += placeImages(next, previous) + (side || bplaced ? placeBrowser() : "");
 	buf += `${ESC}${next.length - 1 - promptLines.length + (crow - start) + 1};${3 + Math.min(ccol, leftW - 3)}H`;
 	previous = next;
 	if (buf) out.write(buf);
@@ -1221,6 +1323,11 @@ const openDialog = (r) => {
 };
 // Opens the next queued request once the current dialog is gone.
 const pumpDialog = () => { if (!dialog && dlgQueue.length) openDialog(dlgQueue.shift()); };
+// Skills injected by the router (extensions/skills.ts, customType "skill-activation"): one visible line, name · tokens · why.
+const skillBlock = (m) => {
+	const sk = m.details?.skills;
+	return { kind: "skill", done: true, text: Array.isArray(sk) && sk.length ? sk.map((k) => `${k.skill} ${S.dim}~${k.tokens} tok · ${k.reason}${S.text}`).join(" │ ") : "attivata" };
+};
 const onRecord = (r) => {
 	if (r.type !== "response") { sentAt = 0; const ph = phaseOf(r); if (ph || !sigWhat) sigWhat = ph ?? r.type; sigAt = Date.now(); }
 	switch (r.type) {
@@ -1229,6 +1336,7 @@ const onRecord = (r) => {
 			break;
 		case "message_start":
 			if (queuedMsgs.length && r.message?.role === "user") deliver(textOf(r.message.content));
+			if (r.message?.customType === "skill-activation") { open = undefined; blocks.push(skillBlock(r.message)); }
 			break;
 		case "message_update": {
 			const e = r.assistantMessageEvent;
@@ -1292,6 +1400,8 @@ const onRecord = (r) => {
 			}
 			else if (m === "notify") toastMsg(r.message);
 			else if (m === "setStatus" && r.statusKey === "claude-wait") { if (r.statusText && running) { sigWhat = r.statusText.replace(/\x1b\[[0-9;]*m/g, ""); sigAt = Date.now(); } } // phase from the bridge (API retry, usage limit)
+			else if (m === "setStatus" && r.statusKey === "skill" && r.statusText?.startsWith("?")) { statuses.set("skill", r.statusText); open = undefined; blocks.push({ kind: "skill", suggest: true, done: true, text: r.statusText.replace(/\x1b\[[0-9;]*m/g, "").replace(/\? /g, "") }); } // router hint (medium confidence): light line, no prompt cost
+			else if (m === "setStatus" && r.statusKey === "browser-live") browserStatus(r.statusText);
 			else if (m === "setStatus") r.statusText ? statuses.set(r.statusKey, r.statusText) : statuses.delete(r.statusKey);
 			else if (m === "setWidget") r.widgetLines?.length ? widgets.set(r.widgetKey, r.widgetLines) : widgets.delete(r.widgetKey);
 			else if (m === "setTitle") { title = r.title ?? title; out.write(`\x1b]0;${r.title}\x07`); }
@@ -1380,6 +1490,7 @@ const loadMessages = (msgs) => {
 	blocks.length = 0; queuedMsgs.length = 0; open = undefined; previous = []; out.write(`${ESC}2J`);
 	for (const m of msgs) {
 		if (m.role === "user") { const t = textOf(m.content); if (t) blocks.push({ kind: "user", text: t }); }
+		else if (m.customType === "skill-activation") blocks.push(skillBlock(m));
 		else if (m.role === "assistant") {
 			for (const c of m.content ?? []) {
 				if (c.type === "text" && c.text) blocks.push({ kind: "assistant", text: c.text });
@@ -1523,6 +1634,7 @@ const submit = () => {
 	if (text === "/clear") { blocks.length = 0; queuedMsgs.length = 0; open = undefined; previous = []; out.write(`${ESC}2J`); return; }
 	if (text === "/new") { send({ type: "new_session" }); sessionName = ""; send({ id: "state", type: "get_state" }); blocks.length = 0; queuedMsgs.length = 0; open = undefined; previous = []; out.write(`${ESC}2J`); return; }
 	if (text === "/resume") { resume(); return; }
+	if (/^\/tb(\s|$)/.test(text)) { const a = text.slice(3).trim(); if (a === "close") tbClose(); else tbOpen(a || undefined); schedule(); return; }
 	if (text === "/auto" && statuses.get("auto-run")) { cockpitOpen(); return; }
 	const np0 = /^\/model(?:\s+(.+))?$/.exec(text);
 	if (np0) { modelCmd = np0[1]?.trim() ?? ""; send({ id: "models", type: "get_available_models" }); return; }
@@ -1565,9 +1677,17 @@ const histMove = (dir) => {
 };
 
 process.stdin.setRawMode(true);
-const re = new RegExp(/\x1b_G([^\x1b]*)\x1b\\|\x1b\[\?([0-9;]*)c|\x1b\[200~([\s\S]*?)\x1b\[201~|\x1b\[<(\d+;\d+;\d+[Mm])|\x1b\[([0-9;]*)([A-Za-z~])|(\x1b[\r\nvs])|([\s\S])/.source.replace("vs]", `vsay1-9${NOW_ALT}]`), "gu");
+const re = new RegExp(/\x1b_G([^\x1b]*)\x1b\\|\x1b\[\?([0-9;]*)c|\x1b\[200~([\s\S]*?)\x1b\[201~|\x1b\[<(\d+;\d+;\d+[Mm])|\x1b\[([0-9;]*)([A-Za-z~])|(\x1b[\r\nvs])|([\s\S])/.source.replace("vs]", `vsxay1-9${NOW_ALT}]`), "gu");
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (data) => {
+	if (imageProto === "?" && probeSeen.length < 80) probeSeen += data;
+	// The picture has the keyboard (after a click on it): everything but mouse reports goes to the page, Esc gives it back.
+	if (bfocus && bcol && !cockpit && !dialog && !booting && !data.startsWith("\x1b[<")) {
+		if (data === "\x1b") { bfocus = false; sideVer++; if (!tb) bSend("release"); schedule(); }
+		else if (tb) tbInput(data);
+		else bSend(`key ${Buffer.from(data).toString("base64")}`);
+		return;
+	}
 	re.lastIndex = 0;
 	let m;
 	while ((m = re.exec(data))) {
@@ -1588,6 +1708,7 @@ process.stdin.on("data", (data) => {
 			else if (!dialog && !attachFile(t)) insert(t);
 		} else if (m[4] !== undefined) { // SGR mouse: 64 wheel up, 65 wheel down, 0 press/release, 32 drag
 			const [code, mx, my] = m[4].slice(0, -1).split(";").map(Number);
+			if (browserMouse(code, mx, my, m[4].endsWith("m"))) continue;
 			if (code === 64) scroll += 3;
 			else if (code === 65) scroll = Math.max(0, scroll - 3);
 			else mouse(code, mx, my, m[4].endsWith("m"));
@@ -1611,6 +1732,7 @@ process.stdin.on("data", (data) => {
 			else if (k === "A") { if (items) popSel = (popSel + items.length - 1) % items.length; else if (!input.includes("\n")) histMove(-1); else cursor = Math.max(0, input.lastIndexOf("\n", cursor - 1)); }
 			else if (k === "B") { if (items) popSel = (popSel + 1) % items.length; else if (!input.includes("\n")) histMove(1); else { const n = input.indexOf("\n", cursor); cursor = n < 0 ? input.length : n + 1; } }
 		} else if (m[7] !== undefined) { if (cockpit) continue; if (m[7][1] === "a") cockpitOpen(); else if (m[7][1] === NOW_ALT) nowKey(); else if (m[7][1] === "v") pasteClipboardImage(); else if (m[7][1] === "y") copyLast(0); else if (m[7][1] >= "1" && m[7][1] <= "9") copyLast(+m[7][1]);
+		else if (m[7][1] === "x") bToggle();
 		else if (m[7][1] === "s") { panelOff = !panelOff; previous = []; out.write(`${ESC}2J`); } else insert("\n"); }
 		else {
 			const key = m[8];
@@ -1646,7 +1768,7 @@ process.stdin.on("data", (data) => {
 	}
 	drawNow();
 });
-out.on("resize", () => { previous = []; shownKitty = new Set(); if (imageProto === "kitty") out.write("\x1b_Ga=d,d=A,q=2\x1b\\"); out.write(`${ESC}2J`); drawNow(); });
+out.on("resize", () => { previous = []; shownKitty = new Set(); bplaced = ""; if (bcol) bcol.sent = false; if (imageProto === "kitty") out.write("\x1b_Ga=d,d=A,q=2\x1b\\"); out.write(`${ESC}2J`); drawNow(); });
 child.on("exit", (code, sig) => {
 	if (restarting) return;
 	dialog = undefined;

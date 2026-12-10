@@ -807,6 +807,8 @@ export default function (pi: ExtensionAPI) {
 		onInput: (handler) => {
 			browserColumn.handler = handler;
 		},
+		setState: (state, label) => browserColumn.setState(state, label),
+		toggleStop: () => browserColumn.toggleStop(),
 	});
 	// A column any extension fills (Micelio): it replaces the session panel while open (see src/side-column.ts).
 	const sideColumn = new SideColumn(() => tui?.requestRender(), () => tui as unknown as FocusHost | undefined);
@@ -955,6 +957,8 @@ export default function (pi: ExtensionAPI) {
 		} else ctx.ui.notify(result.reason === "idle" ? "Pi è fermo: i messaggi partono da soli." : "Niente da inviare subito.", "info");
 	};
 	for (const key of ["ctrl+enter", "alt+n"]) pi.registerShortcut(key as Parameters<typeof pi.registerShortcut>[0], { description: "Invia subito i messaggi in coda al modello", handler: (ctx) => sendNowKey(ctx) });
+	// Stop / resume Pi on the browser column (the title line is the same button for the mouse).
+	pi.registerShortcut("alt+x" as Parameters<typeof pi.registerShortcut>[0], { description: "Ferma Pi sul browser (o ridagli la pagina)", handler: () => browserColumn.toggleStop() });
 	pi.registerCommand("now", { description: "Invia subito al modello i messaggi in coda (ctrl+enter, alt+n o alt+d nella chat predefinita): sposta in background i comandi bash in corso; senza bash in corso non interrompe: il modello legge la coda al primo passo utile", handler: async (args, ctx) => sendNowKey(ctx, args?.trim() ? args : undefined) });
 	// bash override: Pi's own definition (same prompt), plus moving a running command to the background on send-now.
 	if (process.env.PI_BG_BASH !== "0") {

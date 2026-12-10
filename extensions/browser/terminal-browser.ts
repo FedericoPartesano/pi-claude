@@ -14,7 +14,8 @@ export interface TerminalBrowserInfo {
 	targetId?: string;
 }
 
-/** `terminal-browser ls --all --json` → the browser to attach to: the one in this terminal tab, else the first. */
+/** `terminal-browser ls --all --json` → the browser to attach to: the one in this terminal tab, else PI_BROWSER_KEY, else the newest
+ * (the list is in opening order: the page the user just opened with /tb has no terminal tab, so "first" would be a stale one). */
 export function parseBrowsers(json: string): TerminalBrowserInfo | undefined {
 	let data: any;
 	try {
@@ -24,7 +25,8 @@ export function parseBrowsers(json: string): TerminalBrowserInfo | undefined {
 	}
 	const list: any[] = Array.isArray(data?.browsers) ? data.browsers : [];
 	const usable = list.filter((browser) => Number(browser?.cdpPort) > 0);
-	const pick = usable.find((browser) => browser.inCurrentTab) ?? usable[0];
+	const wanted = process.env.PI_BROWSER_KEY;
+	const pick = usable.find((browser) => browser.inCurrentTab) ?? usable.find((browser) => wanted && browser.key === wanted) ?? usable[usable.length - 1];
 	if (!pick) return undefined;
 	const tabs: any[] = Array.isArray(pick.tabs) ? pick.tabs : [];
 	const active = tabs.find((tab) => tab.active) ?? tabs[0];

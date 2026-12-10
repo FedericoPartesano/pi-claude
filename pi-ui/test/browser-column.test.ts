@@ -32,3 +32,38 @@ test("wheel scrolls without taking the keys; Esc hands the keyboard back, other 
 	column.handleInput("\x1b");
 	assert.equal(focus, before, "Esc gives the focus back to what had it");
 });
+
+test("the title line shows Pi's state and is the stop button (resume when stopped or taken over)", () => {
+	const column = new BrowserColumn(() => {});
+	const got: BrowserInput[] = [];
+	column.handler = (input) => got.push(input);
+	const head = () => column.render(60)[0].replace(/\x1b\[[0-9;]*m/g, "");
+	assert.equal(column.handleMouse(event({ y: 0 })), undefined, "no state yet: the title is only a title");
+	column.setState("acting", "click e3");
+	assert.match(head(), /Pi agisce: click e3/);
+	assert.equal(column.handleMouse(event({ y: 0 }))?.handled, true);
+	column.setState("idle");
+	assert.match(head(), /Pi è fermo/);
+	column.toggleStop();
+	column.setState("stopped");
+	assert.match(head(), /Fermato/);
+	column.toggleStop();
+	column.setState("waiting");
+	assert.match(head(), /Hai tu la pagina/);
+	column.toggleStop();
+	assert.deepEqual(got.map((input) => input.type), ["stop", "stop", "resume", "resume"]);
+	column.setState(undefined);
+	assert.doesNotMatch(head(), /Pi |Fermato|Hai tu/, "no state: back to the plain title");
+});
+
+test("Esc hands the page back to Pi when the user had it; a stop stays a stop", () => {
+	const host = { getFocusedComponent: () => null, setFocus: () => {} };
+	const column = new BrowserColumn(() => {}, () => host as never);
+	const got: BrowserInput[] = [];
+	column.handler = (input) => got.push(input);
+	column.setState("waiting");
+	column.handleInput("\x1b");
+	column.setState("stopped");
+	column.handleInput("\x1b");
+	assert.deepEqual(got, [{ type: "release" }]);
+});

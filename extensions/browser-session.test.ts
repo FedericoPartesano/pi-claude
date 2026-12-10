@@ -9,6 +9,8 @@ import { BrowserSession } from "./browser/session.ts";
 const chrome = findChrome();
 
 test("a real headless Chrome: open, act by ref, see only the difference, navigate, eval, logs, screenshot", { skip: !chrome && "Chrome non installato", timeout: 60_000 }, async () => {
+	// Never attach to a terminal-browser the user has open: these tests need their own Chrome.
+	process.env.PI_BROWSER_BACKEND = "chrome";
 	process.env.PI_BROWSER_HEADLESS = "1";
 	const dir = mkdtempSync(join(tmpdir(), "pi-browser-"));
 	process.env.PI_BROWSER_PROFILE = join(dir, "profile");
@@ -48,6 +50,7 @@ test("a real headless Chrome: open, act by ref, see only the difference, navigat
 	} finally {
 		session.close();
 		delete process.env.PI_BROWSER_HEADLESS;
+		delete process.env.PI_BROWSER_BACKEND;
 		delete process.env.PI_BROWSER_PROFILE;
 	}
 });

@@ -21,6 +21,16 @@ test("no current tab: the first browser; nothing running or bad output: undefine
 	assert.equal(parseBrowsers("no daemon"), undefined);
 });
 
+test("no current tab (page opened with /tb): PI_BROWSER_KEY, else the newest, not a stale first one", () => {
+	const two = JSON.stringify({ browsers: [
+		{ key: "7-1", cdpPort: 1, inCurrentTab: false, tabs: [{ id: 1, active: true, targetId: "OLD" }] },
+		{ key: "7-5", cdpPort: 1, inCurrentTab: false, tabs: [{ id: 1, active: true, targetId: "NEW" }] },
+	] });
+	assert.equal(parseBrowsers(two)?.targetId, "NEW");
+	process.env.PI_BROWSER_KEY = "7-1";
+	try { assert.equal(parseBrowsers(two)?.targetId, "OLD"); } finally { delete process.env.PI_BROWSER_KEY; }
+});
+
 test("findTerminalBrowser: runner error, native Windows and PI_BROWSER_BACKEND=chrome give undefined", async () => {
 	assert.equal((await findTerminalBrowser(async () => sample, "linux"))?.key, "2-1");
 	assert.equal(await findTerminalBrowser(async () => { throw new Error("ENOENT"); }, "linux"), undefined);

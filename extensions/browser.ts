@@ -9,6 +9,8 @@
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BrowserSession, type ActKind } from "./browser/session.ts";
+import { createRpcColumn, parseLiveCommand, type RpcColumn } from "./browser/rpc-column.ts";
+import { BrowserLive, LiveRefusal, publishLive, sharedLive, type LiveStep } from "./browser/live.ts";
 import { installTerminalBrowser } from "./browser/terminal-install.ts";
 
 /** A request about the web: a URL, a local server, or the browser named. */
@@ -39,6 +41,11 @@ const ACTS = new Set<ActKind>(["click", "type", "select", "press", "hover"]);
 export default function (pi: ExtensionAPI) {
 	if (process.env.PI_BROWSER === "0") return;
 	let session: BrowserSession | undefined;
+	// What the user sees and can do while Pi drives the page (stop, take over): published for the hosts (pi-ui column).
+	const browserLive = new BrowserLive();
+	publishLive(browserLive);
+	/** The steps that touch the page; closing, logs and downloads do not need the page to be Pi's. */
+	const DRIVING = new Set(["open", "snapshot", "act", "eval", "shot"]);
 	const allowed = new Set<string>((process.env.PI_BROWSER_ALLOW ?? "").split(",").map((site) => site.trim()).filter(Boolean));
 
 	const activate = () => {
@@ -67,24 +74,35 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	// Live view: the page drawn in Pi's own screen (overlay on the right). Opt in with /browser view; PI_BROWSER_VIEW=1 starts with it.
+	let rpc: RpcColumn | undefined;
 	let view: { close: () => void; setTitle: (title: string) => void } | undefined;
 	const showView = async (ctx: ExtensionContext): Promise<string | undefined> => {
 		if (view) return undefined;
-		if (!ctx.hasUI || ctx.mode !== "tui") return "La vista nel terminale serve l'interfaccia interattiva.";
+		// The column of pi-ui (a real layout column) works wherever pi-ui is; the overlay fallback needs the TUI itself.
+		const hosted = Boolean((globalThis as unknown as Record<symbol, { available(): boolean } | undefined>)[Symbol.for("pi-claude/browser-column")]?.available());
 		// Loaded here: pi-tui exists only inside Pi.
 		const { canShowImages, LiveView } = await import("./browser/liveview.ts");
-		if (!canShowImages()) return "Questo terminale non mostra immagini (kitty o iTerm2): imposta PI_IMAGE_PROTOCOL=kitty se le supporta.";
 		// A Chrome that already has a window stays as it is; otherwise Pi starts one without a window.
 		if (!session) session = new BrowserSession({ downloadsDir: join(ctx.cwd, ".pi", "downloads"), headless: true });
 		// Preferred: a real column of Pi's layout (pi-ui), which squeezes the chat instead of covering it.
-		const column = (globalThis as unknown as Record<symbol, { available(): boolean; open(): void; close(): void; setFrame(png: string): void; setTitle(title: string): void; onInput(handler: ((input: { type: string; fx?: number; fy?: number; deltaY?: number; data?: string }) => void) | undefined): void } | undefined>)[Symbol.for("pi-claude/browser-column")];
-		if (column?.available()) {
+		const hostColumn = (globalThis as unknown as Record<symbol, { available(): boolean; open(): void; close(): void; setFrame(png: string): void; setTitle(title: string): void; setState?(state: string | undefined, label?: string): void; onInput(handler: ((input: { type: string; fx?: number; fy?: number; deltaY?: number; data?: string }) => void) | undefined): void } | undefined>)[Symbol.for("pi-claude/browser-column")];
+		// The rpc chat has no pi-ui: its column is fed through status + a hidden command (browser/rpc-column.ts).
+		const rpcHost = ctx.mode === "rpc" && ctx.hasUI ? (rpc ??= createRpcColumn({ ui: ctx.ui })) : undefined;
+		const column = hostColumn?.available() ? hostColumn : rpcHost;
+		if (column) {
 			column.open();
 			session.watch((png) => column.setFrame(png));
+			// Pi's state on the column (and its stop button) and the button back to BrowserLive.
+			const unsubscribe = browserLive.subscribe((snapshot) => column.setState?.(snapshot.state, snapshot.label));
+			column.setState?.(browserLive.state, browserLive.label);
 			const watched = session;
 			void watched.connect().catch((error: Error) => column.setTitle(`non collegato: ${error.message.slice(0, 120)}`));
 			// What the user does on the column goes to the page: clicks, wheel and typing.
 			column.onInput((input) => {
+				if (input.type === "stop") return browserLive.stop();
+				if (input.type === "resume" || input.type === "release") return browserLive.resume();
+				// Touching the page is taking it over: Pi's steps wait until the user gives it back.
+				browserLive.takeOver();
 				const target = session;
 				if (!target) return;
 				const done = input.type === "click" ? target.clickAt(input.fx ?? 0, input.fy ?? 0) : input.type === "wheel" ? target.wheelAt(input.fx ?? 0, input.fy ?? 0, input.deltaY ?? 0) : target.typeRaw(input.data ?? "");
@@ -92,6 +110,8 @@ export default function (pi: ExtensionAPI) {
 			});
 			view = {
 				close: () => {
+					unsubscribe();
+					column.setState?.(undefined);
 					column.onInput(undefined);
 					session?.watch(undefined);
 					column.close();
@@ -149,10 +169,13 @@ export default function (pi: ExtensionAPI) {
 			required: ["action"],
 		} as never,
 		defaultActive: false,
-		async execute(_id, raw, _signal, _update, ctx) {
+		async execute(_id, raw, signal, _update, ctx) {
 			const params = raw as { action: string; url?: string; ref?: string; do?: string; text?: string; js?: string };
 			const reply = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
+			let step: LiveStep | undefined;
 			try {
+				if (DRIVING.has(params.action)) step = browserLive.begin([params.action, params.do, params.ref].filter(Boolean).join(" "), signal);
+				const stop = step?.signal;
 				session ??= new BrowserSession({ downloadsDir: join(ctx.cwd, ".pi", "downloads") });
 				switch (params.action) {
 					case "open": {
@@ -161,22 +184,22 @@ export default function (pi: ExtensionAPI) {
 						const refused = await confirmSite(url, ctx);
 						if (refused) return reply(refused);
 						status(ctx, "🌐 apro…");
-						const text = await session.open(url);
+						const text = await session.open(url, stop);
 						status(ctx, `🌐 ${siteOf(session.currentUrl) ?? "pagina locale"}`);
 						return reply(text);
 					}
 					case "snapshot":
-						return reply(await session.snapshot(params.ref));
+						return reply(await session.snapshot(params.ref, stop));
 					case "act": {
 						const kind = params.do as ActKind;
 						if (!params.ref || !ACTS.has(kind)) return reply("act vuole ref e do (click|type|select|press|hover).");
-						const text = await session.act(params.ref, kind, params.text);
+						const text = await session.act(params.ref, kind, params.text, stop);
 						// A click can take the page to another site: that site is confirmed too (it was not chosen by the user).
 						const site = siteOf(session.currentUrl);
 						if (site && !allowed.has(site) && !allowed.has("*")) {
 							const refused = await confirmSite(session.currentUrl, ctx);
 							if (refused) {
-								await session.evaluate("history.back()");
+								await session.evaluate("history.back()", stop);
 								return reply(`${refused} Sono tornato alla pagina precedente.`);
 							}
 						}
@@ -185,9 +208,9 @@ export default function (pi: ExtensionAPI) {
 					}
 					case "eval":
 						if (!params.js) return reply("eval vuole js.");
-						return reply(await session.evaluate(params.js));
+						return reply(await session.evaluate(params.js, stop));
 					case "shot": {
-						const shot = await session.screenshot(params.ref);
+						const shot = await session.screenshot(params.ref, stop);
 						return { content: [{ type: "text" as const, text: `Screenshot salvato: ${shot.path}` }, { type: "image" as const, data: shot.base64, mimeType: "image/png" }], details: {} };
 					}
 					case "logs":
@@ -203,8 +226,22 @@ export default function (pi: ExtensionAPI) {
 						return reply(`Azione sconosciuta: ${params.action}.`);
 				}
 			} catch (error) {
+				// A stop or a take-over cut the step short (or it was refused): say so plainly, not as a browser failure.
+				if (error instanceof LiveRefusal) return reply(error.message);
+				if (step?.signal.aborted) return reply("Azione annullata.");
 				return reply(`Errore del browser: ${(error as Error).message}`);
+			} finally {
+				step?.end();
 			}
+		},
+	});
+
+	// Hidden: the rpc chat sends clicks, keys and stop here (see browser/rpc-column.ts).
+	pi.registerCommand("browser-live", {
+		description: "interno: comandi della colonna browser della chat",
+		handler: async (args) => {
+			const input = parseLiveCommand(args);
+			if (input) rpc?.input(input);
 		},
 	});
 
@@ -257,6 +294,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		if (sharedLive() === browserLive) publishLive(undefined);
 		view?.close();
 		session?.close();
 		session = undefined;

@@ -8,6 +8,8 @@ export class CdpPage {
 	private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
 	private listeners = new Map<string, Set<(params: any) => void>>();
 	closed = false;
+	/** The step being driven: when it aborts, the commands sent for it fail at once and its waits end. */
+	signal?: AbortSignal;
 
 	private constructor(socket: WebSocket) {
 		this.socket = socket;
@@ -38,14 +40,30 @@ export class CdpPage {
 	}
 
 	send<T = any>(method: string, params: object = {}, timeoutMs = 30_000): Promise<T> {
+		return this.request<T>(method, params, timeoutMs, this.signal);
+	}
+
+	/** A command that does not belong to Pi's step (what the user does on the live view): a stop does not cut it. */
+	sendUser<T = any>(method: string, params: object = {}, timeoutMs = 30_000): Promise<T> {
+		return this.request<T>(method, params, timeoutMs, undefined);
+	}
+
+	private request<T>(method: string, params: object, timeoutMs: number, signal: AbortSignal | undefined): Promise<T> {
 		if (this.closed) return Promise.reject(new Error("connessione a Chrome chiusa"));
+		if (signal?.aborted) return Promise.reject(abortReason(signal));
 		const id = this.nextId++;
 		return new Promise<T>((resolve, reject) => {
+			const onAbort = () => (this.pending.delete(id), clearTimeout(timer), reject(abortReason(signal!)));
 			const timer = setTimeout(() => {
 				this.pending.delete(id);
+				signal?.removeEventListener("abort", onAbort);
 				reject(new Error(`${method}: Chrome non ha risposto in ${Math.round(timeoutMs / 1000)}s`));
 			}, timeoutMs);
-			this.pending.set(id, { resolve: (value) => (clearTimeout(timer), resolve(value)), reject: (error) => (clearTimeout(timer), reject(error)) });
+			signal?.addEventListener("abort", onAbort, { once: true });
+			this.pending.set(id, {
+				resolve: (value) => (clearTimeout(timer), signal?.removeEventListener("abort", onAbort), resolve(value)),
+				reject: (error) => (clearTimeout(timer), signal?.removeEventListener("abort", onAbort), reject(error)),
+			});
 			this.socket.send(JSON.stringify({ id, method, params }));
 		});
 	}
@@ -57,17 +75,37 @@ export class CdpPage {
 		return () => set.delete(listener);
 	}
 
-	/** Resolves on the next event of this kind (or after timeoutMs, with undefined). */
+	/** Resolves on the next event of this kind (or after timeoutMs, or when the step aborts, with undefined). */
 	once(method: string, timeoutMs: number): Promise<any> {
 		return new Promise((resolve) => {
-			const timer = setTimeout(() => (off(), resolve(undefined)), timeoutMs);
-			const off = this.on(method, (params) => (clearTimeout(timer), off(), resolve(params)));
+			const signal = this.signal;
+			const finish = (value: unknown) => (clearTimeout(timer), off(), signal?.removeEventListener("abort", onAbort), resolve(value));
+			const onAbort = () => finish(undefined);
+			const timer = setTimeout(() => finish(undefined), timeoutMs);
+			const off = this.on(method, (params) => finish(params));
+			if (signal?.aborted) return finish(undefined);
+			signal?.addEventListener("abort", onAbort, { once: true });
 		});
 	}
 
 	close(): void {
 		this.socket.close();
 	}
+}
+
+/** The error a command fails with when its step was aborted: the reason (a LiveRefusal for stop/take-over), else a plain one. */
+export function abortReason(signal: AbortSignal): Error {
+	return signal.reason instanceof Error ? signal.reason : new Error("Azione annullata.");
+}
+
+/** A wait that ends early (resolving false) when the step aborts; true when the time passed. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+	return new Promise((resolve) => {
+		if (signal?.aborted) return resolve(false);
+		const onAbort = () => (clearTimeout(timer), resolve(false));
+		const timer = setTimeout(() => (signal?.removeEventListener("abort", onAbort), resolve(true)), ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
 }
 
 /**

@@ -5,7 +5,7 @@
 import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CdpPage, pageTarget } from "./cdp.ts";
+import { CdpPage, pageTarget, sleep } from "./cdp.ts";
 import { startChrome, type RunningChrome } from "./chrome.ts";
 import { compactSnapshot, diffSnapshot, nameOf, RefTable, type AXNode } from "./snapshot.ts";
 
@@ -24,6 +24,20 @@ const KEYS: Record<string, { key: string; code: string; keyCode: number; text?: 
 
 export type ActKind = "click" | "type" | "select" | "press" | "hover";
 
+/** Poll interval while waiting on a condition (a page loading, a Chrome reconnecting). */
+const POLL_MS = 100;
+/** The DOM counts as settled after this long without a mutation; a page that never settles is let go after the ceiling. */
+const QUIET_MS = 120;
+const QUIET_CEILING_MS = 1000;
+const QUIET_PROBE = `new Promise((resolve) => {
+	let timer;
+	const done = () => { observer.disconnect(); clearTimeout(timer); resolve(true); };
+	const bump = () => { clearTimeout(timer); timer = setTimeout(done, ${QUIET_MS}); };
+	const observer = new MutationObserver(bump);
+	observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+	bump();
+	setTimeout(done, ${QUIET_CEILING_MS});
+})`;
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max)}… (${text.length - max} caratteri in più)`);
 
 export class BrowserSession {
@@ -39,6 +53,8 @@ export class BrowserSession {
 
 	/** Called with every new frame (base64 PNG) once watch() is set: the live view in Pi's own screen. */
 	private onFrame?: (png: string) => void;
+	/** The step being driven (stop / take-over / Pi's own _signal): commands and waits end when it aborts. */
+	private signal?: AbortSignal;
 	/** Chrome without a window: the page is shown inside Pi instead. */
 	headless: boolean | undefined;
 
@@ -75,6 +91,20 @@ export class BrowserSession {
 		return this.url;
 	}
 
+	/** Runs one of Pi's steps with its abort signal on every command and wait (and on the pages it reconnects to). */
+	private async scoped<T>(signal: AbortSignal | undefined, step: () => Promise<T>): Promise<T> {
+		this.signal = signal;
+		if (this.page) this.page.signal = signal;
+		try {
+			return await step();
+		} finally {
+			if (this.signal === signal) {
+				this.signal = undefined;
+				if (this.page) this.page.signal = undefined;
+			}
+		}
+	}
+
 	private async ensure(): Promise<CdpPage> {
 		if (this.page && !this.page.closed) return this.page;
 		this.chrome ??= await startChrome({ headless: this.headless });
@@ -97,6 +127,7 @@ export class BrowserSession {
 			// Chrome: save without asking (Pi Desk sets this itself; there the Browser domain may be missing).
 			await page.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: this.downloadsDir }).catch(() => undefined);
 		}
+		page.signal = this.signal;
 		this.page = page;
 		this.url = target.url;
 		if (this.onFrame) this.startScreencast(page);
@@ -152,29 +183,68 @@ export class BrowserSession {
 		return compactSnapshot(list, this.refs);
 	}
 
-	private async waitForLoad(page: CdpPage, timeoutMs: number): Promise<void> {
-		await page.once("Page.loadEventFired", timeoutMs);
-		await new Promise((resolve) => setTimeout(resolve, 150));
+	/**
+	 * Resolves when the page's DOM has been still for a short while (a MutationObserver in the page), or after a
+	 * ceiling for pages that never settle. A wait on a condition, not a fixed pause: a still page costs ~QUIET_MS.
+	 * A navigation destroys the page context: that is the end of the wait, not an error.
+	 */
+	private async quiet(page: CdpPage): Promise<void> {
+		await page.send("Runtime.evaluate", { expression: QUIET_PROBE, awaitPromise: true, returnByValue: true }).catch((error: Error) => {
+			if (this.signal?.aborted) throw error;
+		});
+	}
+
+	/** After a navigation started: until the document is complete (polled, not a fixed pause), then quiet. */
+	private async loaded(page: CdpPage, timeoutMs: number): Promise<void> {
+		const deadline = Date.now() + timeoutMs;
+		while (Date.now() < deadline) {
+			const state = await page.send<{ result: { value?: string } }>("Runtime.evaluate", { expression: "document.readyState", returnByValue: true }).then((reply) => reply.result.value, () => undefined);
+			if (state === "complete") break;
+			if (!(await sleep(POLL_MS, this.signal))) break;
+		}
+		await this.quiet(page);
+	}
+
+	/** A new page target after the socket dropped: tried until it answers (up to ~5 s), not after a fixed pause. */
+	private async reconnect(): Promise<void> {
+		const deadline = Date.now() + 5000;
+		for (;;) {
+			try {
+				await this.ensure();
+				return;
+			} catch (error) {
+				if (Date.now() >= deadline || this.signal?.aborted) throw error;
+				await sleep(POLL_MS, this.signal);
+			}
+		}
 	}
 
 	private header(): string {
 		return `${this.url}`;
 	}
 
-	async open(url: string): Promise<string> {
+	async open(url: string, signal?: AbortSignal): Promise<string> {
+		return this.scoped(signal, () => this.openPage(url));
+	}
+
+	private async openPage(url: string): Promise<string> {
 		const page = await this.ensure();
 		const loaded = page.once("Page.loadEventFired", 20_000);
 		const result = await page.send<{ errorText?: string }>("Page.navigate", { url });
 		if (result.errorText) throw new Error(`Pagina non aperta: ${result.errorText}`);
 		await loaded;
-		await new Promise((resolve) => setTimeout(resolve, 150));
+		await this.quiet(page);
 		this.refs.reset();
 		this.url = await this.location();
 		this.last = await this.readTree();
 		return `${this.header()}\n${this.last}`;
 	}
 
-	async snapshot(scope?: string): Promise<string> {
+	async snapshot(scope?: string, signal?: AbortSignal): Promise<string> {
+		return this.scoped(signal, () => this.readPage(scope));
+	}
+
+	private async readPage(scope?: string): Promise<string> {
 		const text = await this.readTree(scope);
 		if (!scope) {
 			this.url = await this.location();
@@ -190,14 +260,20 @@ export class BrowserSession {
 	}
 
 	/** Acts on a ref, then returns what changed (a whole snapshot when the page navigated). */
-	async act(ref: string, kind: ActKind, text?: string): Promise<string> {
+	async act(ref: string, kind: ActKind, text?: string, signal?: AbortSignal): Promise<string> {
+		return this.scoped(signal, () => this.perform(ref, kind, text));
+	}
+
+	private async perform(ref: string, kind: ActKind, text?: string): Promise<string> {
 		const page = await this.ensure();
 		const backendNodeId = this.refs.backendId(ref);
 		if (backendNodeId === undefined) throw new Error(`Riferimento ${ref} sconosciuto: rileggi la pagina con snapshot.`);
 		const before = this.url;
 		const name = nameOf(this.last, ref);
 		await this.show(backendNodeId, `◆ ${kind}${name ? ` «${name.slice(0, 40)}»` : ""}`);
-		const navigated = page.once("Page.frameNavigated", 1200);
+		// A navigation can start any time after the action: noted from here, checked once the page is quiet.
+		let navigating = false;
+		const offs = [page.on("Page.frameStartedLoading", () => (navigating = true)), page.on("Page.frameStartedNavigating", () => (navigating = true)), page.on("Page.frameNavigated", (event) => event.frame?.parentId || (navigating = true))];
 		if (kind === "click" || kind === "hover") {
 			await page.send("DOM.scrollIntoViewIfNeeded", { backendNodeId }).catch(() => undefined);
 			const { quads } = await page.send<{ quads: number[][] }>("DOM.getContentQuads", { backendNodeId });
@@ -235,14 +311,26 @@ export class BrowserSession {
 			await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode, text: key.text });
 			await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode });
 		}
-		// Let the page react: a navigation waits for the new page, otherwise a short settle.
-		if (page.closed) {
-			// The socket dropped on navigation: reconnect to the (new) page and let it load.
-			await new Promise((resolve) => setTimeout(resolve, 1500));
-			this.page = undefined;
-			await this.ensure();
-		} else if (await navigated) await this.waitForLoad(page, 15_000);
-		else await new Promise((resolve) => setTimeout(resolve, 300));
+		// Let the page react: wait on a condition (the DOM goes quiet; a navigation loads), not a fixed pause.
+		try {
+			if (page.closed) {
+				// The socket dropped on navigation: reconnect to the (new) page and let it load.
+				this.page = undefined;
+				await this.reconnect();
+				await this.loaded(await this.ensure(), 15_000);
+			} else {
+				await this.quiet(page);
+				if (navigating || page.closed) {
+					if (page.closed) {
+						this.page = undefined;
+						await this.reconnect();
+					}
+					await this.loaded(await this.ensure(), 15_000);
+				}
+			}
+		} finally {
+			for (const off of offs) off();
+		}
 		this.url = await this.location();
 		if (this.url !== before) {
 			this.refs.reset();
@@ -276,8 +364,8 @@ export class BrowserSession {
 				const { object } = await page.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId });
 				await page.send("Runtime.callFunctionOn", { objectId: object.objectId, arguments: [{ value: label }, { value: ms + 700 }], functionDeclaration: SHOW_LABEL });
 			}
-			await new Promise((resolve) => setTimeout(resolve, ms));
-			await page.send("Overlay.hideHighlight");
+			await sleep(ms, this.signal);
+			await page.send("Overlay.hideHighlight").catch(() => undefined);
 		} catch {
 			// No overlay domain (some embedders): act anyway.
 		}
@@ -285,7 +373,7 @@ export class BrowserSession {
 
 	/** Page size in CSS pixels, to turn a position on the live view (0..1) into a point on the page. */
 	private async viewport(page: CdpPage): Promise<{ width: number; height: number }> {
-		const { result } = await page.send<{ result: { value?: { width: number; height: number } } }>("Runtime.evaluate", { expression: "({width: innerWidth, height: innerHeight})", returnByValue: true });
+		const { result } = await page.sendUser<{ result: { value?: { width: number; height: number } } }>("Runtime.evaluate", { expression: "({width: innerWidth, height: innerHeight})", returnByValue: true });
 		return result.value ?? { width: 1100, height: 900 };
 	}
 
@@ -295,16 +383,16 @@ export class BrowserSession {
 		const size = await this.viewport(page);
 		const x = Math.round(Math.min(1, Math.max(0, fx)) * size.width);
 		const y = Math.round(Math.min(1, Math.max(0, fy)) * size.height);
-		await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-		await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-		await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }).catch(() => undefined);
+		await page.sendUser("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+		await page.sendUser("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+		await page.sendUser("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }).catch(() => undefined);
 	}
 
 	/** Wheel over a position of the live view; positive deltaY scrolls down. */
 	async wheelAt(fx: number, fy: number, deltaY: number): Promise<void> {
 		const page = await this.ensure();
 		const size = await this.viewport(page);
-		await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(fx * size.width), y: Math.round(fy * size.height), deltaX: 0, deltaY });
+		await page.sendUser("Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(fx * size.width), y: Math.round(fy * size.height), deltaX: 0, deltaY });
 	}
 
 	/** Keys typed by the user on the live view: raw terminal input (text, Enter, Backspace, Tab, arrows). */
@@ -313,12 +401,16 @@ export class BrowserSession {
 		const named: Record<string, string> = { "\r": "Enter", "\t": "Tab", "\x7f": "Backspace", "\x1b[A": "ArrowUp", "\x1b[B": "ArrowDown", "\x1b[C": "ArrowRight", "\x1b[D": "ArrowLeft", "\x1b[5~": "PageUp", "\x1b[6~": "PageDown" };
 		const key = KEYS[named[data] ?? ""];
 		if (key) {
-			await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode, text: key.text });
-			await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode });
-		} else if (data.length > 0 && !data.startsWith("\x1b") && data >= " ") await page.send("Input.insertText", { text: data });
+			await page.sendUser("Input.dispatchKeyEvent", { type: "keyDown", key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode, text: key.text });
+			await page.sendUser("Input.dispatchKeyEvent", { type: "keyUp", key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode });
+		} else if (data.length > 0 && !data.startsWith("\x1b") && data >= " ") await page.sendUser("Input.insertText", { text: data });
 	}
 
-	async evaluate(expression: string): Promise<string> {
+	async evaluate(expression: string, signal?: AbortSignal): Promise<string> {
+		return this.scoped(signal, () => this.evaluatePage(expression));
+	}
+
+	private async evaluatePage(expression: string): Promise<string> {
 		const page = await this.ensure();
 		const { result, exceptionDetails } = await page.send<{ result: { value?: unknown; description?: string; type: string }; exceptionDetails?: { text: string; exception?: { description?: string } } }>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true, timeout: 10_000 });
 		if (exceptionDetails) return `errore: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`;
@@ -326,7 +418,11 @@ export class BrowserSession {
 		return clip(String(value), 4000);
 	}
 
-	async screenshot(ref?: string): Promise<{ path: string; base64: string }> {
+	async screenshot(ref?: string, signal?: AbortSignal): Promise<{ path: string; base64: string }> {
+		return this.scoped(signal, () => this.capture(ref));
+	}
+
+	private async capture(ref?: string): Promise<{ path: string; base64: string }> {
 		const page = await this.ensure();
 		let clipArea: object | undefined;
 		if (ref) {
