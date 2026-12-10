@@ -165,6 +165,51 @@ test("a real Chrome: _signal, stop and take-over cut a running step short, and P
 	}
 });
 
+test("the live view: the column gets the state, its stop button and the user's touch reach BrowserLive", { skip, timeout: 60_000 }, async () => {
+	const dir = pages();
+	process.env.PI_IMAGE_PROTOCOL = "kitty";
+	const states: string[] = [];
+	let frames = 0;
+	let input: ((event: { type: string; fx?: number; fy?: number; data?: string }) => void) | undefined;
+	(globalThis as Record<symbol, unknown>)[Symbol.for("pi-claude/browser-column")] = {
+		available: () => true,
+		open: () => {},
+		close: () => {},
+		setFrame: () => frames++,
+		setTitle: () => {},
+		setState: (state: string | undefined) => states.push(String(state)),
+		onInput: (handler: typeof input) => (input = handler),
+	};
+	const t = tool();
+	const live = sharedLive() as BrowserLive;
+	const notes: string[] = [];
+	const ctx = { cwd: tmpdir(), hasUI: true, mode: "tui", ui: { notify: (message: string) => notes.push(message) } } as any;
+	try {
+		await t.commands.browser.handler("view", ctx);
+		assert.ok(input, `the column is wired: ${notes.join(" ")}`);
+		assert.equal(states.at(-1), "idle");
+		// Wait for Chrome to be up (the first frame), so closing at the end leaves nothing behind.
+		for (let waited = 0; !frames && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.ok(frames > 0, "the page is connected");
+		input!({ type: "stop" });
+		assert.equal(live.state, "stopped");
+		assert.equal(states.at(-1), "stopped");
+		input!({ type: "resume" });
+		assert.equal(live.state, "idle");
+		input!({ type: "click", fx: 0.5, fy: 0.5 });
+		assert.equal(live.state, "waiting", "touching the page takes it over");
+		assert.equal(states.at(-1), "waiting");
+		input!({ type: "release" });
+		assert.equal(live.state, "idle", "Esc hands the page back");
+		await t.commands.browser.handler("view", ctx);
+		assert.equal(states.at(-1), "undefined", "closing the view clears the state");
+	} finally {
+		await t.run({ action: "close" });
+		t.shutdown();
+		delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-claude/browser-column")];
+	}
+});
+
 test("waits after an action are on a condition: a page that keeps changing is waited for, a still one is not", { skip, timeout: 60_000 }, async () => {
 	const dir = pages();
 	writeFileSync(

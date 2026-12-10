@@ -36,6 +36,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # The live-view tests load pi-tui, which exists only inside Pi.
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund @earendil-works/pi-tui@1.6.0
       - run: node --test extensions/*.test.ts
       - run: node --test 'eval/round2/test/*.test.mjs'
       - run: node --test scripts/setup.test.mjs

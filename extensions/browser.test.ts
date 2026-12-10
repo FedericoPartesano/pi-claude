@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import browser, { normalizeUrl, siteOf, wantsBrowser } from "./browser.ts";
 // The live view (state, stop, _signal, conditional waits) and the column that shows it are tested with the tool.
 import "./browser-live.test.ts";
+import "../pi-ui/test/browser-column.test.ts";
 
 test("the tool turns on only for requests about the web", () => {
 	for (const prompt of ["apri https://example.com e dimmi il titolo", "prova il login su localhost:3000", "fai uno screenshot della pagina", "controlla nel browser se il bottone funziona", "clicca su Salva nella dashboard"]) assert.ok(wantsBrowser(prompt), prompt);
