@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.43.1...pi-claude-v0.44.0) (2026-12-11)
+
+
+### Features
+
+* **browser:** selettori per ruolo e nome, act a più passi, errore se il bersaglio è coperto ([fb657f2](https://github.com/FedericoPartesano/pi-claude/commit/fb657f289c4d8f8f5b624a70afae7488f9b023d8))
+
 ## [0.43.1](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.43.0...pi-claude-v0.43.1) (2026-12-11)
 
 
