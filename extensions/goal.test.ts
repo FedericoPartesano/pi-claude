@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decideAfterSettle, parseGoalArgs, renderReminder, renderStartMessage, runCheck, shouldCreateIntent, type GoalState } from "./goal.ts";
+import { decideAfterSettle, parseGoalArgs, renderReminder, renderStartMessage, rewriteDialogTitle, runCheck, shouldCreateIntent, type GoalState } from "./goal.ts";
 import { parseIntent } from "./intent.ts";
 
 test("parses a goal with checks and max", () => {
@@ -239,4 +239,51 @@ test("a round that settles without goal_done continues with a reminder", async (
 
 test("parseGoalArgs: /goal todos mostra i todo", () => {
 	assert.deepEqual(parseGoalArgs("todos"), { action: "todos" });
+});
+
+test("runCheck does not hang when a child keeps the pipes open, and times out", async () => {
+	const started = Date.now();
+	const orphan = await runCheck("sleep 30 & echo ok", process.cwd());
+	assert.equal(orphan.ok, true);
+	assert.ok(Date.now() - started < 5000);
+	const slow = await runCheck("sleep 30", process.cwd(), undefined, 300);
+	assert.equal(slow.ok, false);
+	assert.match(slow.output, /scaduto/);
+	assert.ok(Date.now() - started < 5000);
+	const controller = new AbortController();
+	setTimeout(() => controller.abort(), 100);
+	const aborted = await runCheck("sleep 30", process.cwd(), controller.signal);
+	assert.equal(aborted.ok, false);
+	assert.ok(Date.now() - started < 5000);
+});
+
+test("goal_done refused three times in a row pauses the goal instead of looping", async () => {
+	const { default: goalExtension } = await import("./goal.ts");
+	const fake = fakePi();
+	let tool: { execute: (...args: unknown[]) => Promise<{ content: { text: string }[] }> } | undefined;
+	(fake.pi as { registerTool: unknown }).registerTool = (definition: typeof tool) => void (tool = definition);
+	const quiet = console.error;
+	console.error = () => {};
+	try {
+		goalExtension(fake.pi as never);
+		await fake.commands.get("goal")!.handler('--check "exit 1" sistema il typo nel README', fake.ctx);
+		const call = () => tool!.execute("id", { summary: "fatto", outcomes: [{ n: 1, done: true, evidence: "file modificato, diff letto" }] }, undefined, undefined, fake.ctx);
+		assert.doesNotMatch((await call()).content[0].text, /in pausa/);
+		assert.doesNotMatch((await call()).content[0].text, /in pausa/);
+		assert.match((await call()).content[0].text, /Goal in pausa dopo 3 rifiuti/);
+		assert.ok(fake.entries.some((entry) => entry.kind === "paused"));
+		const settle = await fake.emit("agent_before_settle", { outcome: "completed" });
+		assert.equal(settle, undefined);
+	} finally {
+		console.error = quiet;
+	}
+});
+
+test("rewriteDialogTitle: heading first, original and recommended goal, check", () => {
+	const title = rewriteDialogTitle("fai meglio il login", { goal: "Correggi il login in auth.ts e verifica con npm test", check: "npm test" });
+	const lines = title.split("\n");
+	assert.match(lines[0], /PROMPT CONSIGLIATO/);
+	assert.match(title, /fai meglio il login/);
+	assert.match(title, /▸ Correggi il login/);
+	assert.match(title, /Controllo: npm test/);
 });

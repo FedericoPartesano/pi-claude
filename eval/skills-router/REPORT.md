@@ -108,3 +108,33 @@ Le skill servono anche a ragionare, controllare e lavorare in modo più pulito: 
 - Giudice cieco: verifica 8 skill / 1 base / 1 pari (test scritti e riportati con più onestà); professionalità 5-3; ragionamento 4-5; pulizia 2-3 (5 pari); complessivo 5-5.
 - Lettura: le skill non migliorano il ragionamento né la correttezza misurabile; migliorano in modo netto la verifica (test aggiunti e dichiarati). Costo +10% sui compiti complessi, contro +1,5% sui semplici. Campione piccolo (10 coppie): la differenza sulla verifica è l'unica oltre il rumore.
 - Limiti: criteri scritti da me (fragili sulla forma del risultato), un solo modello, skill iniettate nel prompt di sistema invece che dal router.
+
+## Retrieval e5+BM25 su 36 skill vs messaggi reali etichettati (2026-11-20) — esito negativo
+
+Campione: 200 messaggi reali (100 scattati, 100 no), etichette mie, un solo giudice, non riviste dall'utente (96 casi con skill necessaria, 86 senza). Skill card = nome + descrizione (36 skill). Embedder: e5 (`BackgroundEmbedder`), ~20 ms/messaggio.
+
+| Metodo | top-1 | top-3 |
+|---|---|---|
+| BM25 | 20% | 41% |
+| e5 coseno | 9% | 18% |
+| RRF BM25+e5 | 18% | 33% |
+| z-score BM25+e5 | 22% | 36% |
+| e5 corretto per skill (z sul fondo di 4.190 messaggi reali) | 27% | 48% |
+
+Senza i soli-git (58 casi) il top-1 migliore è 24%. A nessuna soglia di punteggio la precisione supera il 10%: la separazione tra messaggi con e senza skill non c'è (coseno e5 tra 0,73 e 0,81 per tutte le skill). Il router a regole ha precisione 77–83% e richiamo 29–39% sullo stesso campione. Il falsificatore dell'intent jev-lite scatta: il retrieval sulle descrizioni non lo batte.
+
+Limiti: etichette di un solo giudice; card brevi (descrizioni in inglese, messaggi in italiano); nessun fine-tuning o calibrazione supervisionata.
+
+## Secondo stadio: haiku come giudice sui soli messaggi non scattati (2026-11-20) — esito negativo
+
+99 messaggi non scattati del campione (13 con skill necessaria, 86 senza; etichette di un solo giudice). Una chiamata `claude -p --model haiku` in batch con le 36 skill (nome + prima frase) e i messaggi (email/token oscurati); 21 s, 3,2k token in uscita, 0,009 USD.
+
+| Esito | Casi |
+|---|---|
+| Skill giusta recuperata | 7 su 13 |
+| Skill diversa (152 `impeccable` invece di `frontend-ui-engineering`, 190 `frontend-ui-engineering` invece di `debugging`) | 2 |
+| Mancati | 4 |
+| Falsi positivi su messaggi senza skill | 21 su 86 (24%) |
+
+Precisione dello stadio ≈ 23% (7 su 30 proposte). Scalato (×38 per riga) su 3.795 messaggi non scattati: ~270 recuperi contro ~800 proposte inutili. Richiamo complessivo del router sale da ~39% a ~60%, ma la precisione complessiva scende sotto il 50%. In modalità `suggest` (chip, zero token) il costo è l'attenzione dell'utente, più una chiamata di modello per ogni messaggio non scattato (nel batch non c'è latenza per messaggio; da misurare per messaggio singolo, con il costo fisso di `claude -p`).
+Limiti: un solo giro, prompt non ottimizzato (il giudice non vede il contesto della sessione), etichette mie.

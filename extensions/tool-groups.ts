@@ -84,7 +84,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Load tools",
 		description: [
 			"Enable optional tool groups. They are off to keep requests small; load one only when the task needs it,",
-			"then call its tools. Groups:",
+			"then call its tools. Sub-agents and teams are here: you have them, load before saying you don't. Groups:",
 			...offered.map((group) => `- ${group}: ${GROUPS[group].summary}`),
 		].join("\n"),
 		parameters: {

@@ -19,8 +19,22 @@ import { beginMetric, metricLines, settleRound, type MetricSpec, type MetricStat
 import { rewriteGoal, rewrittenCommand } from "./goal-rewrite.ts";
 import { activeIntent, INTENTS_DIR, parseIntent, pickIntent, setStatus, slugify, type Intent } from "./intent.ts";
 
+export const REWRITE_CHOICES = ["Avvia con il goal consigliato", "Modificalo nell'editor", "Avvia il mio testo originale"] as const;
+const wrapText = (text: string, width: number) => text.replace(/\s+/g, " ").trim().split(" ").reduce<string[]>((lines, word) => {
+	const last = lines.at(-1);
+	if (last !== undefined && last.length + word.length < width) lines[lines.length - 1] = `${last} ${word}`;
+	else lines.push(word);
+	return lines;
+}, []);
+/** The modal's text: the goal as the user wrote it, the one the stronger model recommends, and its check. */
+export function rewriteDialogTitle(original: string, rewrite: { goal: string; check?: string }): string {
+	return ["★ PROMPT CONSIGLIATO PER IL GOAL", "", "Il tuo testo:", ...wrapText(original, 70).map((l) => `  ${l}`), "", "Consigliato (riscritto con il contesto della sessione):", ...wrapText(rewrite.goal, 70).map((l) => `▸ ${l}`), ...(rewrite.check ? ["", `Controllo: ${rewrite.check}`] : [])].join("\n");
+}
+
 export const DEFAULT_MAX = 20;
-const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
+const CHECK_TIMEOUT_MS = 3 * 60 * 1000;
+/** Consecutive goal_done refusals after which the goal pauses and asks the user. */
+export const MAX_REJECTIONS = 3;
 const OUTPUT_TAIL = 4000;
 // Written by pi-claude-code after every Claude Code answer (read locally: no import from pi-team, so this
 // file also works when loaded through a symlink).
@@ -42,6 +56,8 @@ export interface GoalState {
 	continuations: number;
 	/** Consecutive continuations that ended without tool calls. */
 	idleContinuations: number;
+	/** Consecutive goal_done calls refused (missing outcomes or failing check). */
+	rejections?: number;
 	intentFile?: string;
 	paused?: string;
 	/** When the goal started (ms), for the elapsed time. */
@@ -287,17 +303,45 @@ function readBudgetStop(): string | undefined {
 	return undefined;
 }
 
-export function runCheck(command: string, cwd: string, signal?: AbortSignal): Promise<{ ok: boolean; output: string }> {
+export function runCheck(command: string, cwd: string, signal?: AbortSignal, timeoutMs = CHECK_TIMEOUT_MS): Promise<{ ok: boolean; output: string }> {
 	return new Promise((resolve) => {
-		const child = spawn("bash", ["-c", command], { cwd, signal, timeout: CHECK_TIMEOUT_MS });
+		// Own process group: killing only bash would leave grandchildren holding the pipes, so "close" never fires.
+		const child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 		let output = "";
+		let settled = false;
+		const killGroup = () => {
+			try {
+				if (child.pid) process.kill(-child.pid, "SIGKILL");
+			} catch {
+				child.kill("SIGKILL");
+			}
+		};
+		const finish = (result: { ok: boolean; output: string }) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+			resolve(result);
+		};
+		const onAbort = () => {
+			killGroup();
+			finish({ ok: false, output: `${output}\ncontrollo interrotto` });
+		};
+		const timer = setTimeout(() => {
+			killGroup();
+			finish({ ok: false, output: `${output}\ncontrollo scaduto dopo ${Math.round(timeoutMs / 1000)}s (non termina da solo?)` });
+		}, timeoutMs);
+		if (signal?.aborted) return onAbort();
+		signal?.addEventListener("abort", onAbort, { once: true });
 		const collect = (chunk: Buffer) => {
 			output = (output + chunk.toString()).slice(-OUTPUT_TAIL);
 		};
 		child.stdout.on("data", collect);
 		child.stderr.on("data", collect);
-		child.on("error", (error) => resolve({ ok: false, output: `${output}\n${error.message}` }));
-		child.on("close", (code) => resolve({ ok: code === 0, output }));
+		child.on("error", (error) => finish({ ok: false, output: `${output}\n${error.message}` }));
+		// "exit", not only "close": a leftover background child may keep the pipes open.
+		child.on("exit", (code) => setTimeout(() => finish({ ok: code === 0, output }), 50));
+		child.on("close", (code) => finish({ ok: code === 0, output }));
 	});
 }
 
@@ -404,6 +448,14 @@ export default function (pi: ExtensionAPI) {
 		goal.paused = reason;
 		event(ctx, { kind: "paused", reason });
 	};
+	/** A refused goal_done: after MAX_REJECTIONS in a row the goal pauses instead of looping. */
+	const refused = (ctx: ExtensionContext, reason: string) => {
+		if (!goal) return reason;
+		goal.rejections = (goal.rejections ?? 0) + 1;
+		if (goal.rejections < MAX_REJECTIONS) return reason;
+		pause(ctx, "serve una tua decisione: chiusura rifiutata più volte");
+		return `${reason}\n\nGoal in pausa dopo ${MAX_REJECTIONS} rifiuti. Spiega all'utente cosa manca o non passa e fermati: riprenderà con /goal resume.`;
+	};
 	const finish = (ctx: ExtensionContext) => {
 		goal = undefined;
 		// goal_done stays active: turning it off changes the tool list mid-session and rewrites the whole prompt cache
@@ -471,12 +523,12 @@ export default function (pi: ExtensionAPI) {
 				const verdict = completionVerdict(intent?.outcomes ?? [], Array.isArray(reported) ? reported : []);
 				if (!verdict.ok) {
 					event(ctx, { kind: "rejected", missing: verdict.missing });
-					return text(verdict.reason);
+					return text(refused(ctx, verdict.reason));
 				}
 				for (const check of [...new Set([...goal.checks, ...(intent?.checks ?? [])])]) {
 					const result = await runCheck(check, ctx.cwd, signal);
 					if (!result.ok) event(ctx, { kind: "check-failed", check });
-					if (!result.ok) return text(`Il controllo \`${check}\` fallisce, il goal resta aperto. Correggi e richiama goal_done.\n\n${result.output.trim()}`);
+					if (!result.ok) return text(refused(ctx, `Il controllo \`${check}\` fallisce, il goal resta aperto. Correggi e richiama goal_done.\n\n${result.output.trim()}`));
 				}
 				markIntent(ctx.cwd, goal.intentFile, "done");
 				const closed = goal;
@@ -599,6 +651,7 @@ export default function (pi: ExtensionAPI) {
 					goal.paused = undefined;
 					goal.continuations = 0;
 					goal.idleContinuations = 0;
+					goal.rejections = 0;
 					toolCalls = 0;
 					event(ctx, { kind: "continue", round: 0, max: goal.max, done: 0, total: 0, next: "ripreso dall'utente" });
 					pendingInstructions = renderReminder(goal, readIntent(ctx.cwd, goal.intentFile));
@@ -624,17 +677,26 @@ export default function (pi: ExtensionAPI) {
 				const checks = parsed.checks.length > 0 ? parsed.checks : intent.checks;
 				return start(ctx, { text: parsed.text, checks, max, continuations: 0, idleContinuations: 0, intentFile: parsed.intentFile, metric }, intent);
 			}
-			// A free-text goal in the TUI is rewritten first by a stronger model with the whole conversation (goal-rewrite.ts):
-			// the targeted goal goes back into the editor, and sending it starts the goal.
+			// A free-text goal in the TUI or the RPC chat is rewritten first by a stronger model with the whole conversation
+			// (goal-rewrite.ts) and the suggestion is shown in a modal: start with it, edit it in the editor, or keep the original.
+			let goalText = parsed.text;
+			let goalChecks = parsed.checks;
 			const reviewed = rewritePending;
 			rewritePending = false;
-			if (!metric && !parsed.now && !reviewed && ctx.mode === "tui" && process.env.PI_GOAL_REWRITE !== "0") {
+			if (!metric && !parsed.now && !reviewed && ctx.hasUI && (ctx.mode === "tui" || ctx.mode === "rpc") && process.env.PI_GOAL_REWRITE !== "0") {
 				ctx.ui.setWidget("goal-rewrite", [`◌ ${process.env.PI_GOAL_REWRITE_MODEL ?? "opus"} riscrive il goal con il contesto della sessione…`]);
 				try {
 					const rewrite = await rewriteGoal(parsed.text, ctx.sessionManager.getBranch(), ctx.cwd);
-					rewritePending = true;
-					ctx.ui.setEditorText(rewrittenCommand(rewrite, { checks: parsed.checks, max: parsed.max }));
-					return tell(ctx, "Goal riscritto nell'editor: rileggilo, modificalo se serve e invialo. /goal --now <testo> parte senza revisione.");
+					ctx.ui.setWidget("goal-rewrite", undefined);
+					const choice = await ctx.ui.select(rewriteDialogTitle(parsed.text, rewrite), [...REWRITE_CHOICES]);
+					if (choice === REWRITE_CHOICES[0]) {
+						goalText = rewrite.goal;
+						goalChecks = [...new Set([...parsed.checks, ...(rewrite.check ? [rewrite.check] : [])])];
+					} else if (choice === REWRITE_CHOICES[1]) {
+						rewritePending = true;
+						ctx.ui.setEditorText(rewrittenCommand(rewrite, { checks: parsed.checks, max: parsed.max }));
+						return tell(ctx, "Goal riscritto nell'editor: rileggilo, modificalo se serve e invialo. /goal --now <testo> parte senza revisione.");
+					} else if (choice !== REWRITE_CHOICES[2]) return tell(ctx, "Goal annullato.");
 				} catch (error) {
 					tell(ctx, `Revisione del goal non riuscita (${error instanceof Error ? error.message : "errore"}): parte com'è.`, "warning");
 				} finally {
@@ -642,8 +704,8 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 			// With a metric the number is the measure of done: no intent to write first.
-			const createIntentAt = !metric && shouldCreateIntent(parsed.text) ? `${INTENTS_DIR}/${new Date().toISOString().slice(0, 10)}-${slugify(parsed.text.split(/\s+/).slice(0, 6).join(" "))}.md` : undefined;
-			return start(ctx, { text: parsed.text, checks: parsed.checks, max, continuations: 0, idleContinuations: 0, intentFile: createIntentAt, metric }, undefined, createIntentAt);
+			const createIntentAt = !metric && shouldCreateIntent(goalText) ? `${INTENTS_DIR}/${new Date().toISOString().slice(0, 10)}-${slugify(goalText.split(/\s+/).slice(0, 6).join(" "))}.md` : undefined;
+			return start(ctx, { text: goalText, checks: goalChecks, max, continuations: 0, idleContinuations: 0, intentFile: createIntentAt, metric }, undefined, createIntentAt);
 		},
 	});
 }
