@@ -59,3 +59,16 @@ test("secret tool: list shows names and hosts only; run injects, scrubs, and blo
 	assert.match(bad, /^Bloccato/);
 	assert.ok(!bad.includes("VALUE-abc-123"));
 });
+
+test("no permissions mode (PI_YOLO=1): no confirmation asked; otherwise it still asks", async () => {
+	const cmd = "node -e 'process.exit(0)' {{secret:tok}}";
+	let asked = 0;
+	const uiCtx = { hasUI: true, ui: { confirm: async () => (asked++, true) }, cwd: process.cwd() } as any;
+	const call = () => handlers.tool_call({ toolName: "bash", toolCallId: "y1", input: { command: cmd } }, uiCtx);
+	delete process.env.PI_YOLO;
+	await call();
+	assert.equal(asked, 1);
+	process.env.PI_YOLO = "1";
+	try { await call(); } finally { delete process.env.PI_YOLO; }
+	assert.equal(asked, 1);
+});

@@ -78,7 +78,8 @@ export default function (pi: ExtensionAPI) {
 		if (/\bsudo\b/.test(command) && sudoName && !askpass) askpass = await startAskpass();
 		const p = plan(command, vault, sudoName ? askpass?.script : undefined);
 		if (!p.ok) return { block: p.reason };
-		if (p.confirm.length || p.sudo) {
+		// -d / PI_YOLO=1 (no permissions mode): no confirmation prompts; the run is still audited.
+		if ((p.confirm.length || p.sudo) && process.env.PI_YOLO !== "1") {
 			if (!ctx.hasUI) return { block: `Servirebbe una conferma dell'utente (${[...p.confirm, p.sudo ? "sudo" : ""].filter(Boolean).join("; ")}) e qui non c'è interfaccia.` };
 			const why = [...p.confirm, ...(p.sudo ? ["gira come root con la password di sudo"] : [])].map((t) => `• ${t}`).join("\n");
 			const ok = await ctx.ui.confirm("Segreti", `${command}\n\n${why}\n\nEseguire?`);
