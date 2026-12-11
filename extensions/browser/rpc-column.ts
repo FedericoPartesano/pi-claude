@@ -20,7 +20,7 @@ export function requestTerminalBrowser(ui: { setStatus(key: string, text: string
 	ui.setStatus(OPEN_STATUS_KEY, undefined);
 }
 
-export type LiveInput = { type: "click"; fx: number; fy: number } | { type: "wheel"; fx: number; fy: number; deltaY: number } | { type: "key"; data: string } | { type: "stop" } | { type: "resume" } | { type: "release" };
+export type LiveInput = { type: "click"; fx: number; fy: number } | { type: "wheel"; fx: number; fy: number; deltaY: number } | { type: "key"; data: string } | { type: "stop" } | { type: "resume" } | { type: "release" } | { type: "takeover" };
 
 export interface RpcColumn {
 	open(): void;
@@ -41,7 +41,7 @@ const unit = (text: string | undefined): number | undefined => {
 /** `click 0.5 0.25`, `wheel 0.5 0.5 120`, `key <base64>`, `stop`, `resume`, `release`; anything else is ignored. */
 export function parseLiveCommand(args: string): LiveInput | undefined {
 	const [verb, a, b, c] = args.trim().split(/\s+/);
-	if (verb === "stop" || verb === "resume" || verb === "release") return { type: verb };
+	if (verb === "stop" || verb === "resume" || verb === "release" || verb === "takeover") return { type: verb };
 	if (verb === "key" && a) {
 		const data = Buffer.from(a, "base64").toString("utf8");
 		return data ? { type: "key", data } : undefined;

@@ -918,6 +918,8 @@ const browserStatus = (text) => {
 	if (!text) { if (bcol && imageProto === "kitty") out.write(bDelete()); bcol = null; bgeom = null; bplaced = ""; bfocus = false; previous = []; out.write(`${ESC}2J`); sideVer++; return; }
 	let j;
 	try { j = JSON.parse(text); } catch { return; }
+	// State only (Pi drives the page of /tb): merge into the terminal-browser column, ignore otherwise.
+	if (j.so) { if (bcol?.tb) { bcol.s = j.s; bcol.l = j.l ?? ""; sideVer++; } return; }
 	const prev = bcol;
 	const opening = !prev;
 	bcol = { s: j.s, l: j.l ?? "", t: j.t ?? "", n: prev?.n ?? -1, w: prev?.w ?? 0, h: prev?.h ?? 0, id: prev?.id ?? BID, b64: prev?.b64, sent: prev?.sent ?? false };
@@ -932,7 +934,7 @@ const browserStatus = (text) => {
 };
 const bSend = (cmd) => send({ type: "prompt", message: `/browser-live ${cmd}` });
 // The state line is also the stop / resume button (click or alt+x).
-const bToggle = () => { if (!bcol || tb) return; bSend(bcol.s === "waiting" || bcol.s === "stopped" ? "resume" : "stop"); };
+const bToggle = () => { if (!bcol) return; bSend(bcol.s === "waiting" || bcol.s === "stopped" ? "resume" : "stop"); };
 // terminal-browser embedded (/tb): the child renders the page, frames arrive as RGBA (shared memory), input goes straight to it.
 let tb = null, tbGeo = null;
 const tbGeometry = () => tbGeo ?? { cols: 60, rows: 20, width: 60 * cellW, height: 20 * cellH, cell: [cellW, cellH] };
@@ -944,7 +946,7 @@ const tbOpen = (url) => {
 		url, geometry: tbGeometry,
 		onFrame: (f) => { if (!tb) return; const prev = bcol; bcol = { s: "idle", l: "", t: prev?.t ?? "", n: f.n, w: f.w, h: f.h, id: prev?.id === BID ? BID + 1 : BID, b64: deflateSync(f.rgba, { level: 1 }).toString("base64"), z: true, sent: false }; sideVer++; schedule(); },
 		onTitle: (t) => { if (bcol) bcol.t = t.slice(0, 80); sideVer++; schedule(); },
-		onExit: (code) => { if (!tb) return; tb = null; tbGeo = null; browserStatus(""); notice(code === -1 ? "terminal-browser non trovato: installalo (vedi README di zenbu-labs/terminal-browser)." : "terminal-browser chiuso."); schedule(); },
+		onExit: (code) => { if (!tb) return; tb = null; tbGeo = null; browserStatus(""); toastMsg(code === -1 ? "terminal-browser non trovato: installalo (vedi README di zenbu-labs/terminal-browser)." : "terminal-browser chiuso."); schedule(); },
 	});
 	bcol = { s: "idle", l: "", t: "", n: -1, w: 0, h: 0, id: BID, b64: undefined, sent: false, tb: true };
 	previous = []; out.write(`${ESC}2J`); sideVer++;
@@ -963,7 +965,7 @@ const browserLines = (w, rows, x0) => {
 		: `${S.dim}○ Pi è fermo · clic o alt+x per fermarlo${R}`;
 	const lines = [head, `${S.dim}${bfocus ? "scrivi nella pagina, Esc per tornare a Pi" : st.t || "browser"}${R}`];
 	bgeom = null;
-	if (tb) { const g = { cols: w, rows: Math.max(1, rows - 2), width: w * cellW, height: Math.max(1, rows - 2) * cellH, cell: [cellW, cellH] }; if (!tbGeo || tbGeo.cols !== g.cols || tbGeo.rows !== g.rows || tbGeo.cell[0] !== cellW || tbGeo.cell[1] !== cellH) { tbGeo = g; tb.resize(); } lines[0] = `${S.dim}○ terminal-browser · /tb close per chiuderlo${R}`; }
+	if (tb) { const g = { cols: w, rows: Math.max(1, rows - 2), width: w * cellW, height: Math.max(1, rows - 2) * cellH, cell: [cellW, cellH] }; if (!tbGeo || tbGeo.cols !== g.cols || tbGeo.rows !== g.rows || tbGeo.cell[0] !== cellW || tbGeo.cell[1] !== cellH) { tbGeo = g; tb.resize(); } if (st.s === "idle") lines[0] = `${S.dim}○ Pi è fermo · clic o alt+x per fermarlo · /tb close per chiudere${R}`; }
 	if (!st.b64) return [...lines, `${S.dim}(in attesa della pagina…)${R}`];
 	if (imageProto !== "kitty") return [...lines, `${S.dim}il terminale non mostra immagini kitty${probeSeen ? ` (risposte: ${JSON.stringify(probeSeen.slice(0, 60))})` : " (nessuna risposta alla query)"}${R}`];
 	const availR = Math.max(1, rows - 2), scale = Math.min((w * cellW) / st.w, (availR * cellH) / st.h);
@@ -997,7 +999,7 @@ const browserMouse = (code, x, y, up) => {
 	if (tb) {
 		const px = Math.floor((x - g.x0 + 0.5) * cellW), py = Math.floor((y - g.y0 + 0.5) * cellH);
 		if (code === 64 || code === 65) tb.mouse(code === 64 ? "scrollup" : "scrolldown", "none", px, py);
-		else if (code === 0 || code === 32) { if (code === 0) { bfocus = true; sideVer++; } tb.mouse(code === 32 ? "move" : up ? "up" : "down", code === 32 ? "none" : "left", px, py); }
+		else if (code === 0 || code === 32) { if (code === 0) { bfocus = true; sideVer++; if (!up && bcol.s !== "waiting") bSend("takeover"); } tb.mouse(code === 32 ? "move" : up ? "up" : "down", code === 32 ? "none" : "left", px, py); }
 		return code === 0 || code === 32 || code === 64 || code === 65;
 	}
 	if (code === 64 || code === 65) { bSend(`wheel ${((x - g.x0 + 0.5) / g.cols).toFixed(4)} ${((y - g.y0 + 0.5) / g.rows).toFixed(4)} ${code === 64 ? -120 : 120}`); return true; }
@@ -1684,7 +1686,7 @@ process.stdin.on("data", (data) => {
 	if (imageProto === "?" && probeSeen.length < 80) probeSeen += data;
 	// The picture has the keyboard (after a click on it): everything but mouse reports goes to the page, Esc gives it back.
 	if (bfocus && bcol && !cockpit && !dialog && !booting && !data.startsWith("\x1b[<")) {
-		if (data === "\x1b") { bfocus = false; sideVer++; if (!tb) bSend("release"); schedule(); }
+		if (data === "\x1b") { bfocus = false; sideVer++; bSend("release"); schedule(); }
 		else if (tb) tbInput(data);
 		else bSend(`key ${Buffer.from(data).toString("base64")}`);
 		return;

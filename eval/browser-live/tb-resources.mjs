@@ -1,0 +1,23 @@
+// RAM and CPU of a /tb embed: node eval/browser-live/tb-resources.mjs [url]. Needs the terminal-browser binary.
+import { openEmbed } from "../../prototype/rpc-chat/tb-embed.mjs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
+const url = process.argv[2] ?? "https://example.com";
+const kids = (root) => { const ps = execFileSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8" }).trim().split("\n").map((l) => l.trim().split(/\s+/).map(Number)); const out = new Set([root]); let grew = true; while (grew) { grew = false; for (const [p, pp] of ps) if (out.has(pp) && !out.has(p)) { out.add(p); grew = true; } } return [...out]; };
+const rss = (pids) => pids.reduce((a, p) => { try { return a + Number(readFileSync(`/proc/${p}/status`, "utf8").match(/VmRSS:\s+(\d+)/)?.[1] ?? 0); } catch { return a; } }, 0) / 1024;
+const pss = (pids) => pids.reduce((a, p) => { try { return a + Number(readFileSync(`/proc/${p}/smaps_rollup`, "utf8").match(/Pss:\s+(\d+)/)?.[1] ?? 0); } catch { return a; } }, 0) / 1024;
+const ticks = (pids) => pids.reduce((a, p) => { try { const f = readFileSync(`/proc/${p}/stat`, "utf8").split(") ")[1].split(" "); return a + Number(f[11]) + Number(f[12]); } catch { return a; } }, 0);
+let frames = 0, root;
+const e = openEmbed({ url, geometry: () => ({ cols: 100, rows: 30, width: 1000, height: 600, cell: [10, 20] }), onFrame() { frames++; }, onTitle() {}, onExit() {} });
+const find = () => execFileSync("pgrep", ["-f", "terminal-browser"], { encoding: "utf8" }).trim().split("\n").map(Number).filter((p) => p !== process.pid);
+await new Promise((r) => setTimeout(r, 8000));
+const mine = find().filter((p) => { try { return readFileSync(`/proc/${p}/environ`, "utf8").includes("PIXEL_EMBED"); } catch { return false; } });
+root = mine[0] ?? find()[0];
+const pids = kids(root);
+console.log(JSON.stringify({ url, pids: pids.length, rssMB: Math.round(rss(pids)), pssMB: Math.round(pss(pids)) }));
+const f0 = frames, t0 = ticks(pids), w0 = Date.now();
+await new Promise((r) => setTimeout(r, 20000));
+const hz = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }));
+const dt = (Date.now() - w0) / 1000;
+console.log(JSON.stringify({ idle: { seconds: dt, framesPerSec: +((frames - f0) / dt).toFixed(2), cpuPercent: +(((ticks(pids) - t0) / hz / dt) * 100).toFixed(1), rssMB: Math.round(rss(kids(root))) } }));
+e.close(); process.exit();

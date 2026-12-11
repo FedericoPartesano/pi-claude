@@ -15,8 +15,8 @@ La colonna browser attuale è un PNG ≤900 px a scatti. L'utente vuole la grafi
 - [ ] La pagina compare nella colonna destra (segnaposto unicode kitty) senza lavoro per frame quando è ferma — test in pty + misura CPU.
 - [x] Pi guida il browser di `/tb` (snapshot, click) e `live.ts` resta sopra con stato, stop e take-over — prova: via CDP (già integrato), non via CLI `action`, che richiede `--browser <chiave>`; `parseBrowsers` ora sceglie PI_BROWSER_KEY o il più nuovo invece del primo (test in `extensions/browser-terminal.test.ts`, 6/6); `node eval/browser-live/tb-drive.mjs`: snapshot dell'embed, clic su link, navigazione a iana.org.
 - [x] Senza il binario `terminal-browser` la chat funziona come oggi e `/tb` dice cosa manca — prova: test «missing binary reports exit -1».
-- [ ] Costo fisso zero finché non si apre il browser (A/B token e memoria in `eval/`).
-- [ ] RAM misurata con la pagina aperta e riportata in `eval/browser-live/REPORT.md`, anche se alta.
+- [x] Costo fisso zero finché non si apre il browser (A/B token e memoria in `eval/`). — prova: A/B `eval/guards/tokens.mjs` 4004e9a vs working tree: 12204/24500 token identici, eval/browser-live/REPORT.md §4.
+- [x] RAM misurata con la pagina aperta e riportata in `eval/browser-live/REPORT.md`, anche se alta. — prova: `eval/browser-live/tb-resources.mjs`: 9 processi, RSS 967-983 MB, PSS 767 MB (HN), eval/browser-live/REPORT.md §4.
 - [ ] Decisione sul CDP nostro: tenuto come ripiego o tolto, con motivo.
 
 - [x] L'agente apre `/tb` da solo: se nessun terminal-browser è aperto, il tool `browser` chiede alla chat (status `browser-open`) di aprirlo nella colonna e si aggancia — prova: `node --test extensions/browser*.test.ts prototype/rpc-chat/browser-column.test.mjs prototype/rpc-chat/tb-embed.test.mjs` 56/56 (startChrome con binario finto, chat che avvia `terminal-browser open`); prova reale nel tuo `pi-full` ancora da fare.

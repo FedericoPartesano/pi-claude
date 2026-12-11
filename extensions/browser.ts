@@ -9,7 +9,7 @@
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BrowserSession, type ActKind } from "./browser/session.ts";
-import { createRpcColumn, parseLiveCommand, requestTerminalBrowser, type RpcColumn } from "./browser/rpc-column.ts";
+import { createRpcColumn, LIVE_STATUS_KEY, parseLiveCommand, requestTerminalBrowser, type RpcColumn } from "./browser/rpc-column.ts";
 import { BrowserLive, LiveRefusal, publishLive, sharedLive, type LiveStep } from "./browser/live.ts";
 import { installTerminalBrowser } from "./browser/terminal-install.ts";
 
@@ -75,6 +75,7 @@ export default function (pi: ExtensionAPI) {
 
 	// Live view: the page drawn in Pi's own screen (overlay on the right). Opt in with /browser view; PI_BROWSER_VIEW=1 starts with it.
 	let rpc: RpcColumn | undefined;
+	let stateOnly: (() => void) | undefined;
 	// The rpc chat can open terminal-browser in its own column when Pi needs a page: the user sees what Pi drives.
 	const openTerminalIn = (ctx: ExtensionContext) => (ctx.mode === "rpc" && ctx.hasUI ? () => requestTerminalBrowser(ctx.ui) : undefined);
 	let view: { close: () => void; setTitle: (title: string) => void } | undefined;
@@ -179,6 +180,8 @@ export default function (pi: ExtensionAPI) {
 				if (DRIVING.has(params.action)) step = browserLive.begin([params.action, params.do, params.ref].filter(Boolean).join(" "), signal);
 				const stop = step?.signal;
 				session ??= new BrowserSession({ downloadsDir: join(ctx.cwd, ".pi", "downloads"), openTerminal: openTerminalIn(ctx) });
+				// State only (no frames) for the chat's terminal-browser column; the chat ignores it when it has no such column.
+				if (ctx.mode === "rpc" && ctx.hasUI && !stateOnly) stateOnly = browserLive.subscribe((snapshot) => { if (!view) ctx.ui.setStatus(LIVE_STATUS_KEY, JSON.stringify({ so: 1, s: snapshot.state, l: snapshot.label })); });
 				switch (params.action) {
 					case "open": {
 						if (!params.url) return reply("open vuole url.");
@@ -243,7 +246,12 @@ export default function (pi: ExtensionAPI) {
 		description: "interno: comandi della colonna browser della chat",
 		handler: async (args) => {
 			const input = parseLiveCommand(args);
-			if (input) rpc?.input(input);
+			if (!input) return;
+			// With terminal-browser in the chat column there is no view: state, stop and take-over still work.
+			if (!view && input.type === "stop") return browserLive.stop();
+			if (!view && (input.type === "resume" || input.type === "release")) return browserLive.resume();
+			if (!view && input.type === "takeover") return browserLive.takeOver();
+			rpc?.input(input);
 		},
 	});
 

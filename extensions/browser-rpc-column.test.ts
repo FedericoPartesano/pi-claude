@@ -120,3 +120,7 @@ test("startChrome: with none open, asks the host to open terminal-browser and at
 		process.env.PATH = path;
 	}
 });
+
+test("parseLiveCommand: takeover verb", () => {
+	assert.deepEqual(parseLiveCommand("takeover"), { type: "takeover" });
+});

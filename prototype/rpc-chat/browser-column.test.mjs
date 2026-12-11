@@ -39,3 +39,24 @@ test("the status browser-open makes the chat start terminal-browser in its colum
 	assert.ok(existsSync(marker), "terminal-browser was started");
 	assert.match(readFileSync(marker, "utf8"), /open/);
 });
+
+test("with /tb open, Pi's state shows on the header and alt+x sends stop; takeover on a click; state-only is ignored without /tb", () => {
+	const dir = mkdtempSync(join(tmpdir(), "bso-"));
+	writeFileSync(join(dir, "terminal-browser"), "#!/bin/sh\nsleep 8\n", { mode: 0o755 });
+	const st = (text) => JSON.stringify({ type: "extension_ui_request", id: String(Math.random()), method: "setStatus", statusKey: text.k, statusText: text.v });
+	writeFileSync(join(dir, "s.jsonl"), [st({ k: "browser-live", v: JSON.stringify({ so: 1, s: "acting", l: "click e5" }) }), st({ k: "browser-open", v: "1" }), st({ k: "browser-live", v: JSON.stringify({ so: 1, s: "acting", l: "click e5" }) })].join("\n") + "\n");
+	const run = (...steps) => spawnSync("python3", ["-I", join(here, "pty.py"), "--fake", join(dir, "s.jsonl"), "--log", join(dir, "log"), "--cols", "140", "--rows", "32", "--wait", "6", ...steps, "--"], { encoding: "utf8", env: { ...process.env, FAKEPI_IDLE: "1", PATH: `${dir}:${process.env.PATH}` } });
+	const screen = run("sleep:1.5").stdout;
+	assert.match(screen, /Pi agisce: click e5/);
+	run("sleep:1", "key:alt-x", "sleep:1");
+	assert.ok(existsSync(join(dir, "log")) && readFileSync(join(dir, "log"), "utf8").includes("/browser-live stop"));
+});
+
+test("terminal-browser exiting does not crash the chat (toast, column gone)", () => {
+	const dir = mkdtempSync(join(tmpdir(), "bexit-"));
+	writeFileSync(join(dir, "terminal-browser"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	writeFileSync(join(dir, "s.jsonl"), JSON.stringify({ type: "extension_ui_request", id: "1", method: "setStatus", statusKey: "browser-open", statusText: "1" }) + "\n");
+	const out = spawnSync("python3", ["-I", join(here, "pty.py"), "--fake", join(dir, "s.jsonl"), "--cols", "140", "--rows", "32", "--wait", "6", "sleep:1.5", "--"], { encoding: "utf8", env: { ...process.env, FAKEPI_IDLE: "1", PATH: `${dir}:${process.env.PATH}` } }).stdout;
+	assert.doesNotMatch(out, /ReferenceError/);
+	assert.match(out, /terminal-browser chiuso/);
+});

@@ -37,3 +37,18 @@ Comando: `node eval/browser-live/fps.mjs` (Chrome headless, WSL2, `BrowserSessio
 
 ### 3b. NON misurato: il rendering nel terminale
 Decodifica e disegno kitty in Ghostty/kitty, fps visibili, nitidezza dopo il ridimensionamento in celle, 5 compiti reali: solo l'utente nel TUI reale (falsificatore: ≥8 fps, testo leggibile, ≤1 compito su 5 fallito per mancata visibilità).
+
+## 4. terminal-browser (`/tb`): costo fisso, RAM, CPU (2026-12-11)
+
+**Costo fisso senza browser.** A = `4004e9a` (v0.40.1, prima di tutto il lavoro browser), B = working tree. `node eval/guards/tokens.mjs /tmp/pic-A "$PWD" 2`: prima richiesta 12204 token in entrambi, totale mediano 24500 in entrambi. Il binario non si avvia finché non si usa `/tb` o il tool `browser` non apre una pagina, e nessun testo si aggiunge al prompt.
+
+**RAM e CPU con la pagina aperta** (`node eval/browser-live/tb-resources.mjs [url]`, 100×30 celle, 1000×600 px, 20 s dopo 8 s di caricamento):
+
+| pagina | processi | RSS somma | PSS somma | fps a pagina ferma | CPU a pagina ferma |
+|---|---|---|---|---|---|
+| example.com | 9 | 967 MB | n/d | 0 | 0,1 % |
+| news.ycombinator.com | 9 | 983 MB | 767 MB | 0 | 0,1 % |
+
+La RSS conta più volte le pagine condivise tra i processi: la PSS (767 MB) è più vicina al reale. Il costo è alto rispetto ai 330-410 MB del Chrome del tool `browser`, ma si paga solo mentre `/tb` è aperto. Decisione dell'utente: la RAM non è un problema. A pagina ferma non arrivano frame e la CPU è nel rumore, quindi non c'è lavoro per frame.
+
+**Non misurato:** fps e nitidezza nel terminale reale (l'utente: «decentemente fluido», senza numero).
