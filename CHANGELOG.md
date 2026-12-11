@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.1](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.43.0...pi-claude-v0.43.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **secrets:** in modalità senza permessi niente conferma sui comandi con segreti ([28484fb](https://github.com/FedericoPartesano/pi-claude/commit/28484fb397e1c90a82fdacbe5c4a13b5a4aa807a))
+
 ## [0.43.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.42.0...pi-claude-v0.43.0) (2026-12-11)
 
 
