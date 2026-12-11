@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { CdpPage, pageTarget, sleep } from "./cdp.ts";
 import { startChrome, type RunningChrome } from "./chrome.ts";
-import { compactSnapshot, diffSnapshot, nameOf, RefTable, type AXNode } from "./snapshot.ts";
+import { compactSnapshot, diffSnapshot, findBySelector, nameOf, parseSelector, RefTable, type AXNode } from "./snapshot.ts";
 
 const KEYS: Record<string, { key: string; code: string; keyCode: number; text?: string }> = {
 	Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
@@ -266,8 +266,41 @@ export class BrowserSession {
 		return this.scoped(signal, () => this.perform(ref, kind, text));
 	}
 
-	private async perform(ref: string, kind: ActKind, text?: string): Promise<string> {
+	/** A selector (`role=link name="Salva"`) becomes a ref: one match only, else the candidates are listed. */
+	private async resolveSelector(ref: string): Promise<string> {
+		const selector = parseSelector(ref);
+		if (!selector) return ref;
 		const page = await this.ensure();
+		const { nodes } = await page.send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
+		const hits = findBySelector(nodes, selector);
+		if (!hits.length) throw new Error(`Nessun elemento per «${ref}»: rileggi la pagina con snapshot.`);
+		if (hits.length > 1) throw new Error(`«${ref}» corrisponde a ${hits.length} elementi: ${hits.slice(0, 5).map((hit) => `[${this.refs.refFor(hit.backendId)}] ${hit.role} "${hit.name.slice(0, 40)}"`).join(", ")}. Usa uno di questi ref.`);
+		return this.refs.refFor(hits[0].backendId);
+	}
+
+	/** The click lands on the target or inside/around it; if another element covers the point, say which (a banner, a modal). */
+	private async assertReachable(page: CdpPage, backendNodeId: number, x: number, y: number, ref: string): Promise<void> {
+		try {
+			const hit = await page.send<{ backendNodeId?: number }>("DOM.getNodeForLocation", { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: false });
+			if (!hit.backendNodeId || hit.backendNodeId === backendNodeId) return;
+			const { object } = await page.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId });
+			const { object: top } = await page.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId: hit.backendNodeId });
+			const { result } = await page.send<{ result: { value?: string } }>("Runtime.callFunctionOn", {
+				objectId: object.objectId,
+				functionDeclaration: "function(top){ if (this === top || this.contains(top) || top.contains(this)) return ''; const t = top.closest('[role],button,a,dialog,[aria-label]') || top; return (t.getAttribute('aria-label') || t.textContent || t.tagName).trim().replace(/\\s+/g,' ').slice(0,50) + ' <' + t.tagName.toLowerCase() + '>'; }",
+				arguments: [{ objectId: top.objectId }],
+				returnByValue: true,
+			});
+			if (result.value) throw new Error(`${ref} è coperto da «${result.value}»: chiudilo o scorri, poi riprova.`);
+		} catch (error) {
+			if (/è coperto da/.test((error as Error).message)) throw error;
+			// No hit test on this embedder: click anyway.
+		}
+	}
+
+	private async perform(selectorOrRef: string, kind: ActKind, text?: string): Promise<string> {
+		const page = await this.ensure();
+		const ref = await this.resolveSelector(selectorOrRef);
 		const backendNodeId = this.refs.backendId(ref);
 		if (backendNodeId === undefined) throw new Error(`Riferimento ${ref} sconosciuto: rileggi la pagina con snapshot.`);
 		const before = this.url;
@@ -283,6 +316,7 @@ export class BrowserSession {
 			const q = quads[0];
 			const x = (q[0] + q[2] + q[4] + q[6]) / 4;
 			const y = (q[1] + q[3] + q[5] + q[7]) / 4;
+			if (kind === "click") await this.assertReachable(page, backendNodeId, x, y, ref);
 			await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
 			if (kind === "click") {
 				await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
@@ -366,8 +400,9 @@ export class BrowserSession {
 				const { object } = await page.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId });
 				await page.send("Runtime.callFunctionOn", { objectId: object.objectId, arguments: [{ value: label }, { value: ms + 700 }], functionDeclaration: SHOW_LABEL });
 			}
-			await sleep(ms, this.signal);
-			await page.send("Overlay.hideHighlight").catch(() => undefined);
+			// Not awaited: the action goes on at once (a pause here cost ~450 ms per step); the highlight hides itself.
+			const hide = setTimeout(() => void page.send("Overlay.hideHighlight").catch(() => undefined), ms);
+			hide.unref?.();
 		} catch {
 			// No overlay domain (some embedders): act anyway.
 		}

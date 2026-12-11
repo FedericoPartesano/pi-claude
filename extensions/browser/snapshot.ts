@@ -55,6 +55,28 @@ export class RefTable {
 	}
 }
 
+/** `role=link name="Salva"`, `role=button`, `name=Salva`: a selector in place of a ref. undefined when `ref` is a plain ref. */
+export function parseSelector(ref: string): { role?: string; name?: string } | undefined {
+	const match = /^(?:role=(\S+))?\s*(?:name=(?:"([^"]*)"|(.+)))?$/.exec(ref.trim());
+	if (!match || (!match[1] && match[2] === undefined && match[3] === undefined)) return undefined;
+	return { role: match[1]?.toLowerCase(), name: match[2] ?? match[3]?.trim() };
+}
+
+/** Elements that can be acted on and fit a selector: role equal, name containing the text (an exact name wins). */
+export function findBySelector(nodes: AXNode[], selector: { role?: string; name?: string }): { backendId: number; role: string; name: string }[] {
+	const wanted = selector.name?.toLowerCase();
+	const all = nodes.flatMap((node) => {
+		const role = String(node.role?.value ?? "");
+		const name = String(node.name?.value ?? "").replace(/\s+/g, " ").trim();
+		if (node.ignored || node.backendDOMNodeId === undefined || !INTERACTIVE.has(role)) return [];
+		if (selector.role && role.toLowerCase() !== selector.role) return [];
+		if (wanted !== undefined && !name.toLowerCase().includes(wanted)) return [];
+		return [{ backendId: node.backendDOMNodeId, role, name }];
+	});
+	const exact = wanted === undefined ? [] : all.filter((hit) => hit.name.toLowerCase() === wanted);
+	return exact.length ? exact : all;
+}
+
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 const str = (value: unknown) => (value === undefined || value === null ? "" : String(value)).replace(/\s+/g, " ").trim();
 

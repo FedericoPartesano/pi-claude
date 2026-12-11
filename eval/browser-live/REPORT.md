@@ -52,3 +52,14 @@ Decodifica e disegno kitty in Ghostty/kitty, fps visibili, nitidezza dopo il rid
 La RSS conta più volte le pagine condivise tra i processi: la PSS (767 MB) è più vicina al reale. Il costo è alto rispetto ai 330-410 MB del Chrome del tool `browser`, ma si paga solo mentre `/tb` è aperto. Decisione dell'utente: la RAM non è un problema. A pagina ferma non arrivano frame e la CPU è nel rumore, quindi non c'è lavoro per frame.
 
 **Non misurato:** fps e nitidezza nel terminale reale (l'utente: «decentemente fluido», senza numero).
+
+## 5. Pilotaggio più solido e veloce (2026-12-11)
+Cambiamenti in `extensions/browser/{session,snapshot}.ts` e `extensions/browser.ts`:
+- Selettori `role=link name="Salva"` al posto dei ref `eN` (un solo elemento, o errore con i candidati).
+- `act {steps:[…]}`: sequenza nota in una sola chiamata; si ferma al primo passo fallito e dice quale (`Passo 2 di 3 … dopo 1 riusciti`).
+- Clic su elemento coperto (banner, modale): errore `è coperto da «Cookie»` invece di un clic finto.
+- Highlight senza pausa: tolti ~450 ms per azione (il bagliore si spegne da solo).
+
+Misure (`eval/browser-live/drive-timing.mjs`, Hacker News in `/tb`): connessione 327 ms, open 760 ms, snapshot 91-98 ms, clic su link con navigazione 898 ms. Test: `node scripts/t.mjs browser` 19/19, incluso un caso con Chrome vero (banner che copre, 3 passi in una chiamata, fallimento al passo 2, meno di 6 s).
+Costo fisso: la descrizione del tool cresce di ~200 caratteri (≈50 token), pagati solo quando il tool è attivo (`defaultActive: false`).
+Non misurato: i giri modello risparmiati su un compito vero (pagina workflows di isabnet), che richiede l'agente in `pi-full`. Falsificatore: giri e secondi non calano su quel compito.

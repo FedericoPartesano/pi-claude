@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compactSnapshot, diffSnapshot, nameOf, RefTable, type AXNode } from "./browser/snapshot.ts";
+import { compactSnapshot, diffSnapshot, findBySelector, nameOf, parseSelector, RefTable, type AXNode } from "./browser/snapshot.ts";
 
 const node = (nodeId: string, role: string, name: string, childIds: string[] = [], extra: Partial<AXNode> = {}): AXNode => ({ nodeId, role: { value: role }, name: { value: name }, childIds, ...extra });
 
@@ -53,4 +53,21 @@ test("nameOf: the accessible name of a ref in the last snapshot, for the label s
 	assert.equal(nameOf(snap, "e12"), "Aggiungi «pro»");
 	assert.equal(nameOf(snap, "e3"), "");
 	assert.equal(nameOf(snap, "e9"), "");
+});
+
+test("selector: role and name in place of a ref; a plain ref is not a selector", () => {
+	assert.equal(parseSelector("e12"), undefined);
+	assert.equal(parseSelector(""), undefined);
+	assert.deepEqual(parseSelector('role=link name="Invia ordine"'), { role: "link", name: "Invia ordine" });
+	assert.deepEqual(parseSelector("role=Button"), { role: "button", name: undefined });
+	assert.deepEqual(parseSelector("name=Svuota"), { role: undefined, name: "Svuota" });
+});
+
+test("selector: role equal, name contains (case-insensitive), exact name wins, ignored and non-interactive nodes never match", () => {
+	assert.deepEqual(findBySelector(page, { role: "button", name: "svuota" }).map((hit) => hit.backendId), [50]);
+	assert.deepEqual(findBySelector(page, { role: "button" }).map((hit) => hit.backendId), [50, 90]);
+	assert.deepEqual(findBySelector(page, { name: "Codice" }).map((hit) => hit.role), ["textbox"]);
+	assert.deepEqual(findBySelector(page, { role: "heading", name: "Carrello" }), [], "a heading is not actionable");
+	const two: AXNode[] = [node("1", "link", "Salva", [], { backendDOMNodeId: 1 }), node("2", "link", "Salva come", [], { backendDOMNodeId: 2 })];
+	assert.deepEqual(findBySelector(two, { name: "salva" }).map((hit) => hit.backendId), [1], "exact beats partial");
 });

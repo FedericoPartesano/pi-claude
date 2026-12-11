@@ -41,8 +41,9 @@ test("a real headless Chrome: open, act by ref, see only the difference, navigat
 		await session.act(select, "select", "Express");
 		assert.match(await session.evaluate("document.querySelector('select').value"), /Express/);
 		assert.match(session.logs(), /errore di prova/);
-		const link = /\[(e\d+)\] link "Invia ordine"/.exec(opened)![1];
-		const next = await session.act(link, "click");
+		await assert.rejects(session.act('role=button name="Non esiste"', "click"), /Nessun elemento/);
+		await assert.rejects(session.act("name=o", "click"), /corrisponde a \d+ elementi: \[e\d+\]/);
+		const next = await session.act('role=link name="Invia ordine"', "click");
 		assert.match(next, /nuova pagina/);
 		assert.match(next, /heading "Ordine inviato"/);
 		const shot = await session.screenshot();
