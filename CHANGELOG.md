@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.42.0...pi-claude-v0.43.0) (2026-12-11)
+
+
+### Features
+
+* **browser:** stato, stop e take-over anche sulla colonna di terminal-browser nella chat ([de1dd2d](https://github.com/FedericoPartesano/pi-claude/commit/de1dd2d530d008db9303da4e43a71c54ccc37356))
+
 ## [0.42.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.41.0...pi-claude-v0.42.0) (2026-12-10)
 
 
