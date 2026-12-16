@@ -24,6 +24,7 @@
       "./extensions/rpc-suggest.ts",
       "./extensions/caveman.ts",
       "./extensions/skills.ts",
+      "./extensions/terminal-skills.ts",
       "./extensions/ste.ts",
       "./extensions/loop.ts",
       "./extensions/goal.ts",
