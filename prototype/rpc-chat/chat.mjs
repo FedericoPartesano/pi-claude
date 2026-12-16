@@ -69,6 +69,10 @@ const readUsage = () => {
 };
 let model = "", ctxPct, cost, toast = "", dialog, title = "pi";
 const statuses = new Map(), widgets = new Map();
+// Goal/prompt rewrite by a stronger model (goal.ts, goal-rewrite.ts): can take a minute with no agent turn, so it gets a live row.
+const REWRITE_KEYS = ["goal-rewrite", "prompt-rewrite"];
+let rewriteAt = 0;
+const rewriting = () => REWRITE_KEYS.find((k) => widgets.has(k));
 let expandSteps = false, showThinking = false, suggestions = [], queued = 0, sigAt = 0, sigWhat = ""; // sigAt/sigWhat = last Pi signal; queued = messages waiting in Pi's queue (queue_update) (shown in the status bar)
 const SUG = "<!--suggerimenti-->";
 const git = { branch: "", files: [] };
@@ -679,7 +683,8 @@ const sideLines = (w) => {
 	if (arc) L.push(kv("archivio", arc));
 	// billion-context (extensions/blocks.ts): explicit on/off, red when off so a missing install is seen at once.
 	const bc = statuses.get("billion-context");
-	// "27k/100k" is the conversation billion-context counts against its working window: own bar, it nudges compress from 75%.
+	// "95k/200k" is the real context over the model window (billion-context's own count over its 100k working window when
+	// Pi has no usage yet); "oltre la finestra di 100k" follows when billion-context is asking to compress.
 	if (bc) { const [state, ...rest] = bc.split(" · "), on = state === "attivo", m = /^(\d+)k\/(\d+)k$/.exec(rest[0] ?? ""); L.push(kv("billion-context", `${on ? S.ok : S.err}● ${state}`)); if (m) { L.push(bar("bc", (100 * +m[1]) / +m[2])); rest.shift(); } if (rest.length) L.push(...wrap(`${on ? S.dim : S.err}${rest.join(" · ")}${R}`, w)); }
 	if (mem) { const parts = mem.split(" · "); L.push(kv("memoria", parts[0])); for (const part of parts.slice(1)) L.push(...wrap(`${S.dim}${part}${R}`, w)); }
 	if (usage.h5 != null || usage.d7 != null) {
@@ -688,7 +693,7 @@ const sideLines = (w) => {
 		if (usage.h5 != null) { L.push(bar("5h", usage.h5 * 100)); rows(usage.h5r, usage.h5f); }
 		if (usage.d7 != null) { L.push(bar("7g", usage.d7 * 100)); rows(usage.d7r, usage.d7f); }
 	}
-	const wk = [...widgets].filter(([k]) => k !== "btw" && k !== "auto" && k !== "bg-tasks");
+	const wk = [...widgets].filter(([k]) => k !== "btw" && k !== "auto" && k !== "bg-tasks" && !REWRITE_KEYS.includes(k));
 	if (wk.length) {
 		L.push(""); head("ATTIVITÀ");
 		let first = true;
@@ -1129,6 +1134,8 @@ const frame = () => {
 	}
 	// Background commands (pi-ui widget "bg-tasks"): one dim row each, just above the prompt, also next to the side panel.
 	if (widgets.has("bg-tasks")) for (const [i, l] of widgets.get("bg-tasks").entries()) extra.push(cut(`${S.cyan}${i ? " " : "⏵"} ${S.dim}${i ? "" : "background · "}${l}${R}`, leftW));
+	const rw = rewriting();
+	if (rw) extra.push(cut(`${S.mag}${ANIM ? SPIN[tickNow() % SPIN.length] : "●"} ${S.b}${widgets.get(rw)[0].replace(/^◌ /, "")}${R}${S.dim} · ${Math.floor((Date.now() - rewriteAt) / 1000)}s${R}`, leftW));
 	if (!side && widgets.has("timeout-bar")) for (const l of widgets.get("timeout-bar")) extra.push(cut(l, leftW));
 	if (!side && W < 100 && panelOff) { for (const l of sideLines(leftW - 1).slice(0, 14)) extra.push(cut(l, leftW)); }
 	if (running && !side) {
@@ -1154,8 +1161,8 @@ const frame = () => {
 	const bitem = [
 		[5, `${bg(P.codeBg)}${S.mag}\x1b[1m ${bootVersion ? `v${bootVersion} · ` : ""}${cut(process.cwd().split(/[\\/]/).filter(Boolean).pop() || "/", 24)}${git.branch && !side ? ` ⎇ ${cut(git.branch, 20)}` : ""} ${R}`],
 		[0, yolo ? `${S.err}\x1b[1mSENZA PERMESSI${R}${S.dim}` : ""],
-		[0, !running && sentAt && Date.now() - sentAt < 15000 ? `${S.mag}${ANIM ? SPIN[tickNow() % SPIN.length] : "●"} sending to Pi ${Math.floor((Date.now() - sentAt) / 1000)}s${S.dim}` : ""],
-		[0, running ? `${S.mag}${ANIM ? SPIN[tickNow() % SPIN.length] : "●"} ${S.b}${sigWhat || "working"}${R}${S.dim} · ${elapsed}s${sigAt && Date.now() - sigAt >= 2000 ? ` · quiet ${Math.floor((Date.now() - sigAt) / 1000)}s` : ""}${queued ? ` · ${S.warn}${queued} in coda (alt+${NOW_ALT} now)${S.dim}` : ""}${S.mag}` : `${S.ok}●${S.dim} idle`],
+		[0, !running && rewriting() ? `${S.mag}${ANIM ? SPIN[tickNow() % SPIN.length] : "●"} ${rewriting() === "goal-rewrite" ? "riscrivo il goal" : "riscrivo il prompt"} ${Math.floor((Date.now() - rewriteAt) / 1000)}s${S.dim}` : !running && sentAt && Date.now() - sentAt < 15000 ? `${S.mag}${ANIM ? SPIN[tickNow() % SPIN.length] : "●"} sending to Pi ${Math.floor((Date.now() - sentAt) / 1000)}s${S.dim}` : ""],
+		[0, running ? `${S.mag}${ANIM ? SPIN[tickNow() % SPIN.length] : "●"} ${S.b}${sigWhat || "working"}${R}${S.dim} · ${elapsed}s${sigAt && Date.now() - sigAt >= 2000 ? ` · quiet ${Math.floor((Date.now() - sigAt) / 1000)}s` : ""}${queued ? ` · ${S.warn}${queued} in coda (alt+${NOW_ALT} now)${S.dim}` : ""}${S.mag}` : (rewriting() ? "" : `${S.ok}●${S.dim} idle`)],
 		[1, model],
 		[6, sessionName ? sessionName.slice(0, 30) : ""],
 		[2, !side && ctxPct != null ? `${heat(ctxPct)}ctx ${Math.round(ctxPct)}%${S.dim}` : ""],
@@ -1406,7 +1413,7 @@ const onRecord = (r) => {
 			else if (m === "setStatus" && r.statusKey === "browser-live") browserStatus(r.statusText);
 			else if (m === "setStatus" && r.statusKey === "browser-open") { if (r.statusText) { tbOpen(); schedule(); } } // Pi asks for terminal-browser in the column
 			else if (m === "setStatus") r.statusText ? statuses.set(r.statusKey, r.statusText) : statuses.delete(r.statusKey);
-			else if (m === "setWidget") r.widgetLines?.length ? widgets.set(r.widgetKey, r.widgetLines) : widgets.delete(r.widgetKey);
+			else if (m === "setWidget") { if (REWRITE_KEYS.includes(r.widgetKey) && r.widgetLines?.length && !widgets.has(r.widgetKey)) { rewriteAt = Date.now(); sentAt = 0; } r.widgetLines?.length ? widgets.set(r.widgetKey, r.widgetLines) : widgets.delete(r.widgetKey); }
 			else if (m === "setTitle") { title = r.title ?? title; out.write(`\x1b]0;${r.title}\x07`); }
 			else if (m === "set_editor_text") { input = r.text ?? ""; cursor = input.length; }
 			break;
@@ -1787,7 +1794,7 @@ drawNow();
 // Ask the terminal: kitty graphics query (1x1 pixel) then device attributes; the replies set imageProto.
 out.write("\x1b[16t\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
 // 1 s heartbeat only while a turn runs: keeps the working timer and the "no output for Ns" line alive when Pi is silent.
-setInterval(() => { if (running && Date.now() - lastPoll > 3000) { lastPoll = Date.now(); send({ id: "state", type: "get_state" }); } if (running || booting || (sentAt && Date.now() - sentAt < 15000)) schedule(); }, ANIM ? 125 : 1000).unref();
+setInterval(() => { if (running && Date.now() - lastPoll > 3000) { lastPoll = Date.now(); send({ id: "state", type: "get_state" }); } if (running || booting || rewriting() || (sentAt && Date.now() - sentAt < 15000)) schedule(); }, ANIM ? 125 : 1000).unref();
 setTimeout(() => { if (imageProto === "?") { imageProto = "none"; sideVer++; schedule(); } }, 1500).unref();
 
 send({ id: "state", type: "get_state" });
