@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.45.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.44.0...pi-claude-v0.45.0) (2026-12-16)
+
+
+### Features
+
+* **chat:** riga animata e secondi mentre opus riscrive il goal ([b1d6a80](https://github.com/FedericoPartesano/pi-claude/commit/b1d6a805f302fc5d17c0c0d458e06afd76e3d235))
+* togli terminal-browser dal prompt nei terminali rc senza herdr né tmux ([3095260](https://github.com/FedericoPartesano/pi-claude/commit/3095260ff64d4f8494272b44ab9b90e1f51067c2))
+
 ## [0.44.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.43.1...pi-claude-v0.44.0) (2026-12-11)
 
 
