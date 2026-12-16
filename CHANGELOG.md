@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.45.0...pi-claude-v0.46.0) (2026-12-16)
+
+
+### Features
+
+* /now sposta in background anche subagent, team e parallel ([57b0b81](https://github.com/FedericoPartesano/pi-claude/commit/57b0b810ed78f92b1b72476773cda8c5a99968ca))
+
 ## [0.45.0](https://github.com/FedericoPartesano/pi-claude/compare/pi-claude-v0.44.0...pi-claude-v0.45.0) (2026-12-16)
 
 
