@@ -38,6 +38,7 @@ import { AgentFeed } from "./src/feed.ts";
 import { TeamLog } from "./src/view/side-log.ts";
 import { snapshotFiles } from "./src/scope.ts";
 import { runVerifyCommands } from "./src/verify.ts";
+import { withBackground } from "../pi-ui/src/bg-tool.ts";
 
 /** Interfaces fixed in the plan: measured cheaper than agents guessing or waiting for each other's files. */
 const CONTRACTS_GUIDANCE =
@@ -89,6 +90,8 @@ export function compactRoles(roles: Map<string, Role>): string {
 export const TEAM_REQUEST = /\b(usa|usare|utilizza|utilizzare)\s+(il\s+)?(tool\s+)?team\b|\buse\s+(the\s+)?team\b|\bteam\s+tool\b/i;
 
 export default function (pi: ExtensionAPI) {
+	// team and parallel can move to the background on /now (pi-ui), like a running bash command
+	const bg = withBackground(pi, ["team", "parallel"]);
 	// Team agents are Pi processes too: they must never start a team themselves.
 	if (process.env[CHILD_ENVIRONMENT_FLAG]) return;
 
@@ -212,7 +215,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	bg.registerTool({
 		name: "parallel",
 		label: "Parallel",
 		description: [
@@ -290,7 +293,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	bg.registerTool({
 		name: "team",
 		label: "Team",
 		description: [

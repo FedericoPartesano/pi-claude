@@ -953,13 +953,13 @@ export default function (pi: ExtensionAPI) {
 		if (result.sent > 0) {
 			if (fromEditor && typed.trim()) ctx.ui.setEditorText("");
 			const n = `${result.sent} ${result.sent === 1 ? "messaggio" : "messaggi"}`;
-			ctx.ui.notify(result.moved ? `Comando spostato in background, inviati subito: ${n}.` : `Nessun comando da spostare, il modello legge al primo passo utile: ${n}.`, "info");
+			ctx.ui.notify(result.moved ? `Lavoro in corso spostato in background (bash o sub-agenti), inviati subito: ${n}.` : `Niente da spostare, il modello legge al primo passo utile: ${n}.`, "info");
 		} else ctx.ui.notify(result.reason === "idle" ? "Pi è fermo: i messaggi partono da soli." : "Niente da inviare subito.", "info");
 	};
 	for (const key of ["ctrl+enter", "alt+n"]) pi.registerShortcut(key as Parameters<typeof pi.registerShortcut>[0], { description: "Invia subito i messaggi in coda al modello", handler: (ctx) => sendNowKey(ctx) });
 	// Stop / resume Pi on the browser column (the title line is the same button for the mouse).
 	pi.registerShortcut("alt+x" as Parameters<typeof pi.registerShortcut>[0], { description: "Ferma Pi sul browser (o ridagli la pagina)", handler: () => browserColumn.toggleStop() });
-	pi.registerCommand("now", { description: "Invia subito al modello i messaggi in coda (ctrl+enter, alt+n o alt+d nella chat predefinita): sposta in background i comandi bash in corso; senza bash in corso non interrompe: il modello legge la coda al primo passo utile", handler: async (args, ctx) => sendNowKey(ctx, args?.trim() ? args : undefined) });
+	pi.registerCommand("now", { description: "Invia subito al modello i messaggi in coda (ctrl+enter, alt+n o alt+d nella chat predefinita): sposta in background i comandi bash e i sub-agenti (subagent, team, parallel) in corso; senza lavoro in corso non interrompe: il modello legge la coda al primo passo utile", handler: async (args, ctx) => sendNowKey(ctx, args?.trim() ? args : undefined) });
 	// bash override: Pi's own definition (same prompt), plus moving a running command to the background on send-now.
 	if (process.env.PI_BG_BASH !== "0") {
 		// settings can only be read once the runtime is up (not while extensions load): read them at the first command

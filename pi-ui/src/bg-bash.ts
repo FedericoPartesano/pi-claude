@@ -9,6 +9,9 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { changed, registry, type BgTask } from "./bg-tool.ts";
+
+export type { BgTask };
 
 const TAIL_CHARS = 1500;
 
@@ -22,10 +25,10 @@ type ToolDef = {
 
 export type Done = { id: string; command: string; log: string; ms: number; outcome: string; tail: string };
 
-/** Running bash calls that can move to the background, by tool call id. */
-const running = new Map<string, () => void>();
+/** Running calls that can move to the background (bash and sub-agents), by tool call id: shared across extensions. */
+const running = registry.running;
 
-/** Moves every running bash call to the background. Returns how many moved. */
+/** Moves every running bash or sub-agent call to the background. Returns how many moved. */
 export function detachAll(): number {
 	const all = [...running.values()];
 	running.clear();
@@ -35,13 +38,15 @@ export function detachAll(): number {
 
 export const runningCount = () => running.size;
 
-/** Commands moved to the background and still running, by tool call id (for the "background" row under the chat). */
-export type BgTask = { command: string; startedAt: number; log: string };
-const tasks = new Map<string, BgTask>();
-let onTasks: (() => void) | undefined;
+/** Calls moved to the background and still running, by tool call id (for the "background" row under the chat). */
+const tasks = registry.tasks;
 export const backgroundTasks = () => [...tasks.values()];
 /** One listener: called when a task starts or ends (no polling, no timer). */
-export const watchBackgroundTasks = (cb: (() => void) | undefined) => { onTasks = cb; };
+export const watchBackgroundTasks = (cb: (() => void) | undefined) => {
+	// one slot: a reloaded pi-ui replaces the listener of the previous instance
+	if (cb) registry.listeners.set("pi-ui", cb);
+	else registry.listeners.delete("pi-ui");
+};
 /** Rows for the widget: `HH:MM:SS  command` (start time, so the row never goes stale between redraws). */
 export function taskRows(list: BgTask[], max = 3): string[] {
 	const row = (t: BgTask) => `${new Date(t.startedAt).toTimeString().slice(0, 8)}  ${t.command.replace(/\s+/g, " ").slice(0, 70)}`;
@@ -117,10 +122,10 @@ export function backgroundBash(make: (operations: BashOperations) => ToolDef, lo
 					fd = undefined;
 				}
 				tasks.set(id, { command: params.command, startedAt, log });
-				onTasks?.();
+				changed();
 				const finish = (error?: unknown) => {
 					tasks.delete(id);
-					onTasks?.();
+					changed();
 					if (fd !== undefined) try { closeSync(fd); } catch {}
 					fd = -1; // keep later data out of the (closed) editor stream
 					notify({ id, command: params.command, log, ms: Date.now() - startedAt, outcome: typeof exitCode === "number" ? `exit ${exitCode}` : outcomeOf(error), tail: strip(tail).trimEnd().slice(-TAIL_CHARS) });

@@ -32,8 +32,11 @@ test("sub-agents: extensions added to plain pi, off by option or when pieces are
 	mkdirSync(join(root, "pi-team"));
 	mkdirSync(join(root, "extensions"));
 	writeFileSync(join(root, "extensions", "tool-groups.ts"), "");
+	assert.deepEqual(subagentArgs([], { PI_CODING_AGENT_DIR: agent }, root), [], "missing wrapper: nothing");
+	writeFileSync(join(root, "extensions", "subagent-bg.ts"), "");
 	const a = subagentArgs(["--model", "haiku"], { PI_CODING_AGENT_DIR: agent }, root);
 	assert.equal(a.length, 6);
+	assert.ok(a[1].endsWith("subagent-bg.ts"), "upstream subagent loaded through the background wrapper");
 	assert.ok(a[5].endsWith("tool-groups.ts"), "tool-groups last");
 	assert.deepEqual(subagentArgs([], { PI_CODING_AGENT_DIR: agent, PI_SUBAGENTS: "off" }, root), []);
 	assert.deepEqual(subagentArgs(["install", "npm:x"], { PI_CODING_AGENT_DIR: agent }, root), []);

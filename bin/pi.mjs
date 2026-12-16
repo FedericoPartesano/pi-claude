@@ -30,8 +30,9 @@ export function subagentArgs(args, env = process.env, root = resolve(dirname(fil
 	if (env.PI_SUBAGENTS === "off" || args.includes("-e") || args.includes("--extension")) return [];
 	if (SUBCOMMANDS.has(args.find((arg) => !arg.startsWith("-")) ?? "") && !args.some((arg) => arg.startsWith("@"))) return [];
 	const agent = env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
-	const paths = [join(agent, "optional-extensions", "subagent", "index.ts"), join(root, "pi-team"), join(root, "extensions", "tool-groups.ts")];
-	if (!paths.every((p) => existsSync(p))) return [];
+	// the upstream subagent extension loads through extensions/subagent-bg.ts, which lets /now move it to the background
+	const paths = [join(root, "extensions", "subagent-bg.ts"), join(root, "pi-team"), join(root, "extensions", "tool-groups.ts")];
+	if (!existsSync(join(agent, "optional-extensions", "subagent", "index.ts")) || !paths.every((p) => existsSync(p))) return [];
 	return paths.flatMap((p) => ["-e", p]);
 }
 
